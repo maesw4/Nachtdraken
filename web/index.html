@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="nl" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#101010" />
+    <script>
+      // Apply the saved theme before first paint (dark is the default). Storefront and /beheer keep separate preferences.
+      (function () {
+        var k = location.pathname.indexOf('/beheer') === 0 ? 'nd_thema_beheer' : 'nd_thema', t = 'dark';
+        try { if (localStorage.getItem(k) === 'light') t = 'light'; } catch (e) {}
+        document.documentElement.className = t;
+        if (t === 'light') document.querySelector('meta[name="theme-color"]').setAttribute('content', '#12122B');
+      })();
+    </script>
+    <meta name="description" content="Nachtdraken — de nachtwinkel die naar jou komt. Snacks, drinken en boodschappen binnen ±30 minuten bezorgd, elke avond tot diep in de nacht." />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <title>Nachtdraken — de nachtwinkel die naar jou komt</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

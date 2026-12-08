@@ -1,0 +1,117 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/bricolage-grotesque";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Theme tokens. Values live in CSS variables so one class on <html> (.dark / .light) switches the whole UI.
+   Dark is the default Nachtdraken look; light is opt-in. */
+@theme inline {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Bricolage Grotesque Variable", "Inter Variable", ui-sans-serif, sans-serif;
+
+  --color-nacht: var(--nd-nacht);
+  --color-nacht-2: var(--nd-nacht-2);
+  --color-nacht-3: var(--nd-nacht-3);
+  --color-vuur: var(--nd-vuur);
+  --color-vuur-dark: var(--nd-vuur-dark);
+  --color-vuur-soft: var(--nd-vuur-soft);
+  --color-gloed: #ffd84d;
+  --color-gloed-soft: var(--nd-gloed-soft);
+  --color-gloed-inkt: var(--nd-gloed-inkt);
+  --color-maan: var(--nd-maan);
+  --color-sectie: var(--nd-sectie);
+  --color-kaart: var(--nd-kaart);
+  --color-veld: var(--nd-veld);
+  --color-foto: var(--nd-foto);
+  --color-tegel: var(--nd-tegel);
+  --color-lijn: var(--nd-lijn);
+  --color-inkt: var(--nd-inkt);
+  --color-grijs: var(--nd-grijs);
+  --color-groen: var(--nd-groen);
+  --color-groen-soft: var(--nd-groen-soft);
+  --color-rood: var(--nd-rood);
+  --color-rood-soft: var(--nd-rood-soft);
+  --color-blauw-soft: var(--nd-blauw-soft);
+  --color-blauw-inkt: var(--nd-blauw-inkt);
+
+  --radius-card: 18px;
+  --shadow-card: var(--nd-shadow-card);
+  --shadow-pop: var(--nd-shadow-pop);
+}
+
+:root, .light {
+  color-scheme: light;
+  --nd-nacht: #12122b; --nd-nacht-2: #1d1d42; --nd-nacht-3: #2a2a5a;
+  --nd-vuur: #ff5a1f; --nd-vuur-dark: #e5470f; --nd-vuur-soft: #ffe6dc;
+  --nd-gloed-soft: #fff6cf; --nd-gloed-inkt: #7a5d00;
+  --nd-maan: #f7f5f0; --nd-sectie: #efece5; --nd-kaart: #ffffff; --nd-veld: #ffffff; --nd-foto: #f3f2ee;
+  --nd-tegel: #efece5; --nd-lijn: #e4e0d6; --nd-inkt: #12122b; --nd-grijs: #5b5b70;
+  --nd-groen: #1a8a4f; --nd-groen-soft: #ddf5e7; --nd-rood: #d63a2f; --nd-rood-soft: #fde3e0;
+  --nd-blauw-soft: #e0e7ff; --nd-blauw-inkt: #3730a3;
+  --nd-shadow-card: 0 1px 2px rgb(18 18 43 / 0.04), 0 4px 16px rgb(18 18 43 / 0.06);
+  --nd-shadow-pop: 0 12px 40px rgb(18 18 43 / 0.18);
+}
+.dark {
+  color-scheme: dark;
+  --nd-nacht: #181818; --nd-nacht-2: #242424; --nd-nacht-3: #2e2e2e;
+  --nd-vuur: #ff6a2b; --nd-vuur-dark: #ff8248; --nd-vuur-soft: #3a1f14;
+  --nd-gloed-soft: #2e2710; --nd-gloed-inkt: #ffd84d;
+  --nd-maan: #101010; --nd-sectie: #181818; --nd-kaart: #202020; --nd-veld: #181818; --nd-foto: #2a2a2a;
+  --nd-tegel: #2a2a2a; --nd-lijn: #303030; --nd-inkt: #ffffff; --nd-grijs: #a1a1a1;
+  --nd-groen: #3ccf82; --nd-groen-soft: #12291c; --nd-rood: #ff6a5c; --nd-rood-soft: #391714;
+  --nd-blauw-soft: #1c2140; --nd-blauw-inkt: #a5b4fc;
+  --nd-shadow-card: 0 0 0 1px rgb(255 255 255 / 0.05), 0 8px 24px rgb(0 0 0 / 0.35);
+  --nd-shadow-pop: 0 0 0 1px rgb(255 255 255 / 0.06), 0 16px 48px rgb(0 0 0 / 0.6);
+}
+
+@layer base {
+  html { -webkit-tap-highlight-color: transparent; }
+  body { @apply bg-maan text-inkt font-sans antialiased transition-colors duration-200; font-feature-settings: "cv11", "ss01"; }
+  h1, h2, h3, .font-display { font-family: var(--font-display); letter-spacing: -0.02em; }
+  :focus-visible { outline: 3px solid var(--color-vuur); outline-offset: 2px; border-radius: 6px; }
+  input, select, textarea { font: inherit; }
+}
+
+@layer components {
+  .btn { @apply inline-flex items-center justify-center gap-2 rounded-full px-5 h-11 font-semibold text-[15px] transition active:scale-[.98] disabled:opacity-50 disabled:pointer-events-none whitespace-nowrap; }
+  .btn-primary { @apply inline-flex items-center justify-center gap-2 rounded-full px-5 h-11 font-semibold text-[15px] transition active:scale-[.98] disabled:opacity-50 disabled:pointer-events-none whitespace-nowrap bg-vuur text-white hover:bg-vuur-dark; }
+  .btn-dark { @apply inline-flex items-center justify-center gap-2 rounded-full px-5 h-11 font-semibold text-[15px] transition active:scale-[.98] disabled:opacity-50 disabled:pointer-events-none whitespace-nowrap bg-inkt text-maan hover:opacity-90; }
+  .btn-ghost { @apply inline-flex items-center justify-center gap-2 rounded-full px-5 h-11 font-semibold text-[15px] transition active:scale-[.98] disabled:opacity-50 disabled:pointer-events-none whitespace-nowrap bg-kaart text-inkt border border-lijn hover:border-inkt; }
+  .btn-light { @apply inline-flex items-center justify-center gap-2 rounded-full px-5 h-11 font-semibold text-[15px] transition active:scale-[.98] disabled:opacity-50 disabled:pointer-events-none whitespace-nowrap bg-white/10 text-white hover:bg-white/20; }
+  .btn-sm { @apply h-9 px-4 text-sm; }
+  .btn-danger { @apply inline-flex items-center justify-center gap-2 rounded-full px-5 h-11 font-semibold text-[15px] transition active:scale-[.98] disabled:opacity-50 disabled:pointer-events-none whitespace-nowrap bg-rood text-white hover:brightness-95; }
+  .input { @apply w-full h-12 rounded-xl border border-lijn bg-veld text-inkt px-4 text-[15px] outline-none transition focus:border-inkt focus:ring-4 focus:ring-inkt/10 placeholder:text-grijs/60; }
+  .input-sm { @apply h-10 rounded-lg px-3 text-sm; }
+  textarea.input { @apply h-auto py-3; }
+  .label { @apply block text-sm font-semibold mb-1.5; }
+  .card { @apply bg-kaart rounded-[var(--radius-card)] shadow-[var(--shadow-card)]; }
+  .chip { @apply inline-flex items-center gap-1.5 rounded-full px-3 h-8 text-sm font-medium border border-lijn bg-kaart text-inkt hover:border-inkt transition whitespace-nowrap; }
+  .chip-active { @apply bg-inkt text-maan border-inkt hover:border-inkt; }
+  .badge { @apply inline-flex items-center rounded-full px-2 py-0.5 text-xs font-bold; }
+  /* Flink-style product photo tile: square, product cut-out centred on a neutral backdrop that adapts to the theme. */
+  .foto-tile { @apply relative aspect-square overflow-hidden bg-foto; }
+  .foto-tile > img { @apply absolute inset-0 size-full object-contain p-[9%] transition duration-300; }
+  .dark .foto-tile { background-image: radial-gradient(circle at 50% 42%, rgb(255 255 255 / 0.10), transparent 68%); }
+  .dark .foto-tile > img { filter: drop-shadow(0 10px 18px rgb(0 0 0 / 0.45)); }
+  /* An element with .light inside dark mode is a light "island" (e.g. yellow sections). */
+  .light:not(html) { color: var(--nd-inkt); }
+  .cat-tile { background: var(--cat); color: #12122b; }
+  .cat-foto { filter: drop-shadow(0 6px 10px rgb(0 0 0 / 0.18)); }
+.dark .cat-foto { filter: drop-shadow(0 8px 14px rgb(0 0 0 / 0.5)); }
+.dark .cat-tile { background: color-mix(in srgb, var(--cat) 14%, var(--nd-kaart)); color: var(--nd-inkt); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.05); }
+  .container-x { @apply mx-auto w-full max-w-7xl px-4 sm:px-6; }
+  .no-scrollbar { scrollbar-width: none; }
+  .no-scrollbar::-webkit-scrollbar { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+@keyframes bump { 0% { transform: scale(1) } 40% { transform: scale(1.25) } 100% { transform: scale(1) } }
+.animate-bump { animation: bump .35s ease-out; }
+@keyframes slide-up { from { transform: translateY(16px); opacity: 0 } to { transform: none; opacity: 1 } }
+.animate-slide-up { animation: slide-up .25s ease-out; }
+@keyframes fade-in { from { opacity: 0 } to { opacity: 1 } }
+.animate-fade-in { animation: fade-in .2s ease-out; }

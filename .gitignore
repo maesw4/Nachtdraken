@@ -1,0 +1,13 @@
+node_modules/
+.data/
+server/.env
+server/uploads/banners/
+web/dist/
+server/dist/
+.dev-credentials
+server/uploads/
+*.log
+.DS_Store
+.env
+.env.*
+!.env.example

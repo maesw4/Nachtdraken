@@ -1,0 +1,11 @@
+{
+  "name": "nachtdraken",
+  "private": true,
+  "workspaces": ["server", "web"],
+  "scripts": {
+    "db:start": "npm -w server run db:start",
+    "dev": "npm -w server run dev & npm -w web run dev",
+    "build": "npm -w web run build && npm -w server run build",
+    "test": "npm -w server run test"
+  }
+}
