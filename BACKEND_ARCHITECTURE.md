@@ -27,14 +27,14 @@ pg_cron ── x-cron-secret ──► scheduled-jobs, abandoned-cart
 | Rule | How it is enforced |
 |---|---|
 | The browser never writes business tables. | `revoke all` on every table for `anon` and `authenticated`. The only grant is `update (full_name, theme)` on the user's own `profiles` row. |
-| The browser reads only what it may see. | RLS is enabled on **every** table in `public`. Policies are in `schema.sql` §9. |
+| The browser reads only what it may see. | RLS is enabled on **every** table in `public`. Policies are in the initial schema migration, §9. |
 | Roles are never taken from the browser. | Roles come only from the `admin_users` table, which only an admin (or the SQL editor) can fill. JWT claims, `user_metadata` and request bodies are ignored for roles. Covered by a test: a sign-up with `role: 'admin'` in its metadata is still a customer. |
 | Prices are never taken from the browser. | `create-order` recalculates every line from the database inside the order transaction. |
 | Money is exact. | Integer euro cents (`*_cents`, `integer`). No floats anywhere in money paths. |
 | Secrets stay on the server. | `SUPABASE_SERVICE_ROLE_KEY`, `MOLLIE_API_KEY`, `RESEND_API_KEY` and `CRON_SECRET` exist only as Edge Function secrets. The browser bundle gets `VITE_SUPABASE_URL` and the publishable key only (checked: no secret names or values in `web/dist`). |
 | Double submissions are harmless. | Idempotency keys (`x-idempotency-key`), unique constraints, row locks and dedupe keys; see §5. |
 
-## 2. Data model (`supabase/schema.sql`)
+## 2. Data model (`supabase/migrations/20261208120000_initial_schema.sql`)
 
 The schema has 40 tables. Every table has a UUID or bigserial key, `created_at`, and `updated_at` maintained by a trigger where rows change.
 
@@ -78,7 +78,7 @@ All balance changes go through two SECURITY DEFINER functions that browsers cann
 5. On `paid`, the order becomes `new`: points are awarded and the confirmation e-mails are queued, each with a dedupe key. On failure or expiry, stock, code and voucher are released.
 6. Status flow, enforced server-side: `new → preparing → ready → out_for_delivery → delivered`. Each step is recorded in `order_status_history` and e-mails the customer. There is **no live driver tracking**: the order page shows the real statuses and the expected time, and says so.
 
-## 3. Read API (RPC, `schema.sql` §8)
+## 3. Read API (RPC, initial schema migration §8)
 
 | Function | Who | Security |
 |---|---|---|

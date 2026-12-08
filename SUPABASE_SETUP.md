@@ -1,6 +1,6 @@
 # NACHTDRAKEN — Supabase setup
 
-From an empty Supabase project to a working backend. Follow the steps in order. Commands run from the repository root (the `nachtdraken` folder) unless stated otherwise.
+From an empty Supabase project to a working backend. Follow the steps in order. Commands run from the repository root (the `nachtdraken` folder) unless stated otherwise. With the Supabase GitHub integration (step 3), you only need the CLI for setting secrets (step 8); the Dashboard can do that too.
 
 > **Credentials you provide yourself.** Nothing in this repository contains real keys. You will need:
 > - a Supabase project (URL, publishable key, database password),
@@ -31,40 +31,47 @@ supabase link --project-ref <project-ref>
 
 `supabase link` asks for the database password from step 1. Linking writes only to `supabase/.temp/`, which is git-ignored.
 
-## 3. Create the database schema
+## 3. Let GitHub create the database (Supabase GitHub integration)
 
-`supabase/schema.sql` creates all tables, triggers, functions, RLS policies, Storage buckets and default settings in one transaction. It is safe to run again.
+The database is defined by two **migrations** in `supabase/migrations/`:
 
-**Option A, Dashboard:** SQL Editor → New query → paste the whole of `supabase/schema.sql` → **Run**. You should see `Success. No rows returned`.
+| File | What it does |
+|---|---|
+| `20261208120000_initial_schema.sql` | All tables, triggers, functions, RLS policies, Storage buckets and default settings |
+| `20261208120100_starter_catalogue.sql` | 67 real products and 4 bundles in 13 categories, delivery zones, loyalty rewards, FAQ, e-mail templates |
 
-**Option B, terminal** (needs `psql`):
+With the GitHub integration, Supabase applies every **new** migration when you push to the production branch. It remembers which migrations it applied, so each one runs only once.
 
-1. Dashboard → **Connect** → copy the *Session pooler* connection string.
-2. Run:
+1. Dashboard → **Project Settings → Integrations → GitHub**. Check:
+   - the repository is `maesw4/Nachtdraken`,
+   - **Supabase directory** (working directory) is `.`, because the `supabase/` folder is at the root of the repository,
+   - **Production branch** is `main`,
+   - **Deploy to production** is **on**.
+2. Push to `main`. On every push Supabase then:
+   - applies new migrations,
+   - deploys the Edge Functions listed in `supabase/config.toml` (step 9).
+
+   Supabase does **not** apply the Auth settings, seed files or secrets from the repository to production. Those are steps 5, 6, 8 and 10.
+3. Follow the deploy in Dashboard → **Project Settings → Integrations → GitHub** (deployment history), or in the commit's checks on GitHub.
+4. Check it worked, in the SQL Editor:
+
+   ```sql
+   select version, name from supabase_migrations.schema_migrations order by version;   -- the 2 migrations
+   select count(*) from public.products;                                                 -- 71
+   select id, public, file_size_limit from storage.buckets;  -- product-images, category-images, promotions, site-assets
+   ```
+
+**Do not also paste the migrations into the SQL Editor.** Supabase would not know they were applied and would run them again on the next push. The schema survives that, but the starter catalogue would reset the prices of the starter products.
+
+**Changing the database later:** never edit a migration that has already been applied. Create a new one, test it with `npm run test:supabase`, then push:
 
 ```bash
-psql "postgresql://postgres.<project-ref>:<db-password>@aws-0-eu-central-1.pooler.supabase.com:5432/postgres" \
-  -v ON_ERROR_STOP=1 -f supabase/schema.sql
+supabase migration new describe_the_change    # creates supabase/migrations/<timestamp>_describe_the_change.sql
 ```
 
-## 4. Load the starting catalogue
+## 4. Product photos
 
-`supabase/seed.sql` adds:
-
-- 67 real products and 4 bundles in 13 categories,
-- delivery zones,
-- loyalty rewards,
-- FAQ,
-- e-mail templates.
-
-Run it the same way as step 3: paste it into the SQL Editor, or use `psql … -f supabase/seed.sql`. Prices are starting points; change them in the admin panel. Product photos are served from the website itself (`/catalog/…`). Photos you upload later go to Storage.
-
-Check it worked:
-
-```sql
-select count(*) from public.products;                 -- 71
-select id, public, file_size_limit from storage.buckets;  -- product-images, category-images, promotions, site-assets
-```
+The starter products use photos that the website itself serves (`/catalog/…`, deployed with Vercel). Photos you upload later in the admin panel go to Supabase Storage. Prices are starting points: change them in the admin panel.
 
 ## 5. Configure Auth
 
@@ -112,7 +119,7 @@ Supabase's built-in mail server only sends to members of your Supabase team and 
 
 ## 7. Check Storage
 
-The buckets and their policies were created by `schema.sql`. In Dashboard → **Storage** you should see four **public** buckets with size and type limits. Do not add extra policies: uploading, replacing and deleting are allowed only for staff (checked with `public.is_staff()`), and reading is public by URL.
+The buckets and their policies were created by the first migration. In Dashboard → **Storage** you should see four **public** buckets with size and type limits. Do not add extra policies: uploading, replacing and deleting are allowed only for staff (checked with `public.is_staff()`), and reading is public by URL.
 
 ## 8. Set the Edge Function secrets
 
@@ -139,18 +146,19 @@ supabase secrets set --env-file supabase/functions/.env --project-ref <project-r
 supabase secrets list --project-ref <project-ref>     # shows names and hashes, never the values
 ```
 
+Without the CLI: Dashboard → **Edge Functions → Secrets** → add each name and value.
+
 Do **not** set `SUPABASE_URL`, `SUPABASE_DB_URL`, `SUPABASE_ANON_KEY`/`SUPABASE_PUBLISHABLE_KEYS` or `SUPABASE_SERVICE_ROLE_KEY`/`SUPABASE_SECRET_KEYS`. Supabase provides those to every function automatically. These secrets never go into Vercel or into `web/`.
 
 ## 9. Deploy the Edge Functions
 
-```bash
-supabase functions deploy --project-ref <project-ref>
-```
+**With the GitHub integration this happens automatically** on every push to `main`. The 19 functions are listed in `supabase/config.toml` with `verify_jwt = false` (each function checks auth and roles itself) and the shared `import_map.json`. Set the secrets (step 8) **before** relying on them: without `SITE_URL`, the functions refuse requests from your website (CORS).
 
-This deploys all 19 functions in `supabase/functions/`. The settings come from `supabase/config.toml`: `verify_jwt = false`, because each function checks auth and roles itself, plus the shared `import_map.json`. To deploy one function after a change:
+To deploy by hand from your computer instead:
 
 ```bash
-supabase functions deploy create-order --project-ref <project-ref>
+supabase functions deploy --project-ref <project-ref>               # all functions
+supabase functions deploy create-order --project-ref <project-ref>  # one function
 ```
 
 Quick check:

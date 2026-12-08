@@ -1,8 +1,11 @@
-# Supabase CLI configuration for NACHTDRAKEN.
-# - Used by `supabase start` (local stack) and `supabase functions deploy`.
-# - The [auth] section only affects the LOCAL stack until you run `supabase config push`
-#   (or set the same values in Dashboard → Authentication). See SUPABASE_SETUP.md.
-# - Contains no secrets. Secrets go in `supabase secrets set` (see supabase/functions/.env.example).
+# Supabase CLI configuration for NACHTDRAKEN. Contains no secrets.
+#
+# What a push to the production branch does (Supabase GitHub integration, "Deploy to production"):
+#   - applies new files in supabase/migrations/ (schema + starter catalogue),
+#   - deploys the Edge Functions listed at the bottom of this file.
+# The [api]/[db]/[auth] sections below are NOT applied to production; they only configure a local
+# `supabase start`. Set Auth (site URL, redirect URLs, Dutch e-mail templates from supabase/templates/)
+# in the Dashboard: see SUPABASE_SETUP.md. Secrets: `supabase secrets set` (supabase/functions/.env.example).
 
 project_id = "nachtdraken"
 
@@ -17,9 +20,12 @@ max_rows = 1000
 port = 54322
 major_version = 17
 
-[db.seed]
+[db.migrations]
 enabled = true
-sql_paths = ["./seed.sql"]
+
+# The starter catalogue is a migration (20261208120100); seed files never run on production.
+[db.seed]
+enabled = false
 
 [storage]
 enabled = true
@@ -28,48 +34,20 @@ file_size_limit = "10MiB"
 [auth]
 enabled = true
 site_url = "http://localhost:5173"
-additional_redirect_urls = ["http://localhost:5173/**", "https://*.vercel.app/**"]
+additional_redirect_urls = ["http://localhost:5173/**"]
 jwt_expiry = 3600
-enable_refresh_token_rotation = true
-refresh_token_reuse_interval = 10
 enable_signup = true
 enable_anonymous_sign_ins = false
 minimum_password_length = 8
-
-[auth.rate_limit]
-email_sent = 30
-sign_in_sign_ups = 30
-token_verifications = 30
 
 [auth.email]
 enable_signup = true
 enable_confirmations = true
 double_confirm_changes = true
 secure_password_change = true
-max_frequency = "60s"
-otp_expiry = 3600
-
-# Dutch e-mail templates. The links go to the website, which verifies the token_hash itself
-# (web/src/pages/Auth.tsx → supabase.auth.verifyOtp).
-[auth.email.template.confirmation]
-subject = "Bevestig je e-mailadres bij Nachtdraken"
-content_path = "./supabase/templates/confirmation.html"
-
-[auth.email.template.recovery]
-subject = "Nieuw wachtwoord instellen voor Nachtdraken"
-content_path = "./supabase/templates/recovery.html"
-
-[auth.email.template.email_change]
-subject = "Bevestig je nieuwe e-mailadres bij Nachtdraken"
-content_path = "./supabase/templates/email_change.html"
-
-[auth.email.template.magic_link]
-subject = "Je inloglink voor Nachtdraken"
-content_path = "./supabase/templates/magic_link.html"
 
 [edge_runtime]
 enabled = true
-policy = "per_worker"
 
 # Every function checks authentication and roles ITSELF (requireUser / requireStaff / requireAdmin
 # against public.admin_users, cron secret, or public by design). verify_jwt is off because public

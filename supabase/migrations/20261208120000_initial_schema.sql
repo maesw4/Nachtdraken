@@ -1,7 +1,10 @@
+-- Migration 1 of the NACHTDRAKEN database. Applied automatically by the Supabase GitHub integration on push to
+-- the production branch (or by `supabase db push`). Supabase runs every migration in its own transaction.
+-- NEVER edit this file after it has been applied: put changes in a new migration (`supabase migration new <name>`).
 -- ═══════════════════════════════════════════════════════════════════════════════════════════════
 --  NACHTDRAKEN — Supabase database schema
 --
---  Paste this whole file into Supabase → SQL Editor → New query → Run.
+--  Applied by the Supabase GitHub integration / `supabase db push`. It can also be pasted into the SQL Editor.
 --  It is safe to run again: every object is created with IF NOT EXISTS / OR REPLACE, and
 --  policies and triggers are dropped and recreated.
 --
@@ -21,7 +24,6 @@
 --   5. Delivery, orders, payments    10. Storage buckets & policies    11. Default configuration
 -- ═══════════════════════════════════════════════════════════════════════════════════════════════
 
-begin;
 
 -- ═════════════════════════════ 1. EXTENSIONS & HELPERS ═════════════════════════════
 create extension if not exists pgcrypto with schema extensions;
@@ -1391,4 +1393,3 @@ insert into public.email_templates (key, name, description, subject, body, enabl
  true, false, '{}')
 on conflict (key) do nothing;
 
-commit;

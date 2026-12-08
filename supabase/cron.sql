@@ -1,6 +1,6 @@
--- NACHTDRAKEN — scheduled jobs (pg_cron + pg_net), run ONCE in the SQL editor after schema.sql.
+-- NACHTDRAKEN — scheduled jobs (pg_cron + pg_net), run ONCE in the SQL editor after the migrations have been applied.
 --
--- Prerequisites (see SUPABASE_SETUP.md, step 9):
+-- Prerequisites (see SUPABASE_SETUP.md, step 10):
 --   1. Dashboard → Database → Extensions: enable pg_cron and pg_net (or let the statements below do it).
 --   2. Store two values in Vault (Dashboard → Project Settings → Vault, or the SQL below):
 --        project_url  = https://<project-ref>.supabase.co

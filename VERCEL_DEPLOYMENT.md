@@ -105,6 +105,6 @@ This is the same install and build that Vercel runs. It was checked from a clean
 ## 9. Rolling back and maintenance
 
 - **Rollback:** Vercel → Deployments → pick an earlier deployment → *Promote to Production*. This takes seconds. Database changes are **not** rolled back with it.
-- **Change the schema:** edit `supabase/schema.sql`, test it locally (`npm run test:supabase`), then run it in the SQL Editor. It can be re-run safely.
-- **Change a function:** `supabase functions deploy <name> --project-ref <project-ref>`. This is independent of Vercel.
+- **Change the schema:** add a new migration (`supabase migration new <name>`), test it locally (`npm run test:supabase`), then push to `main`. The Supabase GitHub integration applies it. Never edit a migration that was already applied.
+- **Change a function:** push to `main`. The Supabase GitHub integration redeploys the functions; `supabase functions deploy <name>` also works. This is independent of Vercel.
 - **Rotate a key:** create the new key at the provider, run `supabase secrets set …`, then revoke the old key. No Vercel redeploy is needed for server secrets. For the publishable key: update it in Vercel and **redeploy**, because `VITE_` values are baked into the build.

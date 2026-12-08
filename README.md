@@ -19,8 +19,9 @@ Online night shop with delivery for the Netherlands: storefront, customer accoun
 
 ```
 web/                      the website (React). Talks to Supabase only; see web/src/lib/api.ts
-supabase/schema.sql       all tables, triggers, RLS policies, read functions, Storage buckets
-supabase/seed.sql         starting catalogue, zones, rewards, FAQ, e-mail templates
+supabase/migrations/      1: all tables, triggers, RLS policies, read functions, Storage buckets
+                          2: starting catalogue, zones, rewards, FAQ, e-mail templates
+                          (applied by the Supabase GitHub integration on push to main)
 supabase/functions/       19 Edge Functions + _shared/ (Deno, Hono, zod, postgres.js)
 supabase/cron.sql         pg_cron jobs (e-mail queue, unpaid orders, daily, abandoned carts)
 supabase/templates/       Dutch Supabase Auth e-mails

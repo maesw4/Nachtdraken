@@ -1,8 +1,8 @@
 // TEST HARNESS: (re)creates a throw-away database that looks like a fresh Supabase project, then runs
-// supabase/schema.sql (and optionally supabase/seed.sql) exactly as you would paste them in the SQL editor.
-// Usage: node tests/harness/reset-db.mjs [--seed]
+// every file in supabase/migrations/ in order, each in its own transaction (as the Supabase CLI / GitHub integration
+// does). The first migration is applied twice to prove it is re-runnable. Usage: node tests/harness/reset-db.mjs
 import pg from 'pg';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 
 const root = path.resolve(import.meta.dirname, '../..');
@@ -19,15 +19,19 @@ export async function resetDb({ seed = false, quiet = false } = {}) {
   await admin.end();
   const c = new pg.Client(DB_URL);
   await c.connect();
-  const run = async (file) => {
+  const run = async (file, tx = true) => {
     const t = Date.now();
-    await c.query(readFileSync(path.join(root, file), 'utf8'));
+    const sql = readFileSync(path.join(root, file), 'utf8');
+    await c.query(tx ? `begin;\n${sql}\ncommit;` : sql);
     if (!quiet) console.log(`✔ ${file} (${Date.now() - t} ms)`);
   };
-  await run('tests/harness/supabase-stub.sql');
-  await run('supabase/schema.sql');
-  await run('supabase/schema.sql'); // must be re-runnable
-  if (seed) await run('supabase/seed.sql');
+  await run('tests/harness/supabase-stub.sql', false);
+  const migrations = readdirSync(path.join(root, 'supabase/migrations')).filter((f) => /^\d{14}_.+\.sql$/.test(f)).sort();
+  if (!migrations.length) throw new Error('no migrations found');
+  await run(`supabase/migrations/${migrations[0]}`);
+  await run(`supabase/migrations/${migrations[0]}`); // the schema must be re-runnable (as when pasted twice)
+  for (const m of migrations.slice(1)) await run(`supabase/migrations/${m}`);
+  void seed; // the starter catalogue is a migration now, so it is always applied
   await c.end();
 }
 

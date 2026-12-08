@@ -13,12 +13,12 @@ Date: 8 December 2026. Everything below was run on a development machine **witho
 | Vercel install and build from a clean copy (`npm ci --workspace web --include-workspace-root` + build) | ✅ builds; server packages are not installed |
 | Secrets in the browser bundle (`web/dist`) | ✅ none: only variable *names* in admin help texts |
 | `supabase/cron.sql` (against stub `cron`/`net`/`vault` schemas) | ✅ creates 4 jobs; can be re-run; every job calls the right URL with `x-cron-secret` |
-| `supabase/config.toml` | ✅ 31 sections, no duplicate keys, all 19 functions listed |
+| `supabase/config.toml` | ✅ 27 sections, no duplicate keys, all 19 functions listed. Kept to the settings a production deploy uses. Not yet parsed by the real Supabase CLI (the CLI could not be downloaded here); the first GitHub deploy will show it. |
 | Against a real Supabase project | ⏳ **not done**: needs your project (see §4) |
 
 ## 2. Automated end-to-end suite (`tests/supabase.e2e.test.mts`)
 
-The suite resets a throw-away database (`nd_supabase`), loads `supabase/schema.sql` and `supabase/seed.sql`, and runs the **real Edge Function source files** and the **real RLS policies**. Each test below passed:
+The suite resets a throw-away database (`nd_supabase`), applies the migrations in `supabase/migrations/` in order (each in its own transaction, as Supabase does; the schema migration twice to prove it can be re-run), and runs the **real Edge Function source files** and the **real RLS policies**. Each test below passed:
 
 | # | Test | What it proves |
 |---|---|---|
