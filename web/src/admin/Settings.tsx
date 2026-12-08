@@ -69,7 +69,7 @@ export function DeliverySettings({ isAdmin }: { isAdmin: boolean }) {
         { key: 'rule', db: 'rule', label: 'Regel', type: 'select', options: [{ v: 'deny', l: 'Niet bezorgen' }, { v: 'allow', l: 'Wel bezorgen' }], default: 'deny' },
         { key: 'note', db: 'note', label: 'Notitie', type: 'text' },
       ]} />
-      <div className="card p-4 text-sm text-grijs"><b className="text-inkt">Live tracking:</b> er is geen koeriers-GPS gekoppeld. Klanten zien daarom alleen echte statussen (ontvangen → in voorbereiding → onderweg → bezorgd) en de verwachte tijd. Zie docs/04-deployment.md voor het koppelen van een bezorgdienst.</div>
+      <div className="card p-4 text-sm text-grijs"><b className="text-inkt">Live tracking:</b> er is geen koeriers-GPS gekoppeld. Klanten zien daarom alleen echte statussen (ontvangen → in voorbereiding → onderweg → bezorgd) en de verwachte tijd. Het koppelen van een bezorgdienst is nog niet gebouwd.</div>
     </div>
   );
 }

@@ -1,0 +1,9 @@
+{
+  "imports": {
+    "hono": "npm:hono@5.0.0",
+    "hono/": "npm:hono@5.0.0/",
+    "zod": "npm:zod@4.6.7",
+    "postgres": "npm:postgres@3.4.10",
+    "@supabase/supabase-js": "npm:@supabase/supabase-js@2.120.0"
+  }
+}

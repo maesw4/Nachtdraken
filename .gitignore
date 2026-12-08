@@ -11,3 +11,11 @@ server/uploads/
 .env
 .env.*
 !.env.example
+
+# Supabase CLI / Vercel local state
+supabase/.temp/
+supabase/.branches/
+supabase/functions/.env
+.vercel/
+web/.env.local
+.env.local

@@ -2,7 +2,7 @@ import { ThemeChoice } from '../../lib/theme';
 import { useState } from 'react';
 import { Link, NavLink, Navigate, Outlet, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, ApiError } from '../../lib/api';
+import { api, ApiError, downloadJson } from '../../lib/api';
 import { dateShort, dateTime, euro, formatPostcode } from '../../lib/format';
 import { useConfig, useLogout, useMe, useTitle, useToast } from '../../lib/store';
 import { Empty, Field, Icon, Modal, PageLoader, Spinner, Stars } from '../../components/ui';
@@ -221,8 +221,8 @@ export function AccountAddresses() {
             <p className="mt-2 text-[15px]">{a.street} {a.house_number}{a.addition ? '-' + a.addition : ''}<br />{formatPostcode(a.postcode)} {a.city}</p>
             {a.instructions && <p className="text-sm text-grijs mt-1">“{a.instructions}”</p>}
             <div className="mt-4 flex gap-2">
-              {!a.is_default && <button className="btn-ghost btn-sm" onClick={async () => { await api.post(`/account/addresses/${a.id}/default`); refresh(); }}>Maak standaard</button>}
-              <button className="btn-ghost btn-sm text-rood" onClick={async () => { if (confirm('Dit adres verwijderen?')) { await api.del(`/account/addresses/${a.id}`); refresh(); } }}>Verwijderen</button>
+              {!a.is_default && <button className="btn-ghost btn-sm" onClick={async () => { try { await api.post(`/account/addresses/${a.id}/default`); refresh(); } catch (e) { toast.show((e as ApiError).message, 'error'); } }}>Maak standaard</button>}
+              <button className="btn-ghost btn-sm text-rood" onClick={async () => { if (confirm('Dit adres verwijderen?')) { try { await api.del(`/account/addresses/${a.id}`); refresh(); } catch (e) { toast.show((e as ApiError).message, 'error'); } } }}>Verwijderen</button>
             </div>
           </div>
         ))}
@@ -286,7 +286,7 @@ export function AccountProfile() {
           <h2 className="font-bold text-lg">Privacy</h2>
           <p className="text-sm text-grijs mt-1">Download al je gegevens, of verwijder je account. Bestellingen bewaren we geanonimiseerd zolang de wet dat verplicht (fiscale bewaarplicht, 7 jaar).</p>
           <div className="mt-4 flex flex-wrap gap-2">
-            <a href="/api/account/export" className="btn-ghost btn-sm">Mijn gegevens downloaden</a>
+            <button type="button" className="btn-ghost btn-sm" onClick={() => downloadJson('/account/export', 'nachtdraken-mijn-gegevens.json').catch((e) => toast.show((e as ApiError).message, 'error'))}>Mijn gegevens downloaden</button>
             {me.role === 'customer' && <button className="btn-ghost btn-sm text-rood" onClick={() => setDel({ open: true, password: '' })}>Account verwijderen</button>}
           </div>
         </div>

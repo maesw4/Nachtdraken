@@ -1,0 +1,597 @@
+// End-to-end tests for the Supabase backend: real schema + RLS + seed in Postgres, the real Edge Function source,
+// the real @supabase/supabase-js client, real PDOK address lookups. Supabase's own services (Auth, PostgREST,
+// Storage, Functions runtime) are imitated by tests/harness/gateway.mts — see TESTING_REPORT.md for what that means.
+// Run: npm run test:supabase   (needs the local Postgres from `npm run db:start`)
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import pg from 'pg';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { resetDb, DB_URL } from './harness/reset-db.mjs';
+
+let gw: typeof import('./harness/gateway.mts');
+let server: import('node:http').Server;
+let db: pg.Client;
+const ORIGIN = 'http://localhost:5173';
+
+// ───────── helpers ─────────
+const client = () => createClient(gw.BASE, gw.ANON_KEY, { auth: { persistSession: false, autoRefreshToken: false } });
+interface Actor { sb: SupabaseClient; token?: string; cart?: string; userId?: string; email?: string }
+async function call(a: Actor | null, method: string, fnPath: string, body?: unknown, headers: Record<string, string> = {}) {
+  const h: Record<string, string> = { apikey: gw.ANON_KEY, origin: ORIGIN, ...headers };
+  if (a?.token) h.authorization = `Bearer ${a.token}`;
+  if (a?.cart) h['x-cart-token'] = a.cart;
+  if (body !== undefined) h['content-type'] = 'application/json';
+  const r = await fetch(`${gw.BASE}/functions/v1/${fnPath}`, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) });
+  const issued = r.headers.get('x-cart-token');
+  if (a && issued) a.cart = issued;
+  const text = await r.text();
+  let data: any; try { data = JSON.parse(text); } catch { data = text; }
+  return { status: r.status, data, headers: r.headers };
+}
+async function signUpAndConfirm(email: string, password: string, name: string, marketing = false): Promise<Actor> {
+  const sb = client();
+  const { data, error } = await sb.auth.signUp({ email, password, options: { data: { name, phone: '0612345678', marketing } } });
+  assert.equal(error, null);
+  assert.equal(data.session, null, 'e-mail confirmation required → no session yet');
+  const mail = (await (await fetch(`${gw.BASE}/__harness/mail`)).json()).filter((m: any) => m.to === email && m.type === 'signup').at(-1);
+  assert.ok(mail, 'confirmation mail captured');
+  const v = await sb.auth.verifyOtp({ token_hash: mail.tokenHash, type: 'signup' });
+  assert.equal(v.error, null);
+  return { sb, token: v.data.session!.access_token, userId: v.data.user!.id, email };
+}
+async function login(email: string, password: string): Promise<Actor> {
+  const sb = client();
+  const { data, error } = await sb.auth.signInWithPassword({ email, password });
+  assert.equal(error, null, error?.message);
+  return { sb: authed(data.session!.access_token), token: data.session!.access_token, userId: data.user!.id, email };
+}
+/** supabase-js client that sends the user's access token (like the browser after login). */
+const authed = (token: string) => createClient(gw.BASE, gw.ANON_KEY, { auth: { persistSession: false }, global: { headers: { authorization: `Bearer ${token}` } } });
+const one = async (sql: string, p: unknown[] = []) => (await db.query(sql, p)).rows[0];
+const balance = async (userId: string) => (await one(`select coalesce(l.balance,0) b from customers c left join loyalty_accounts l on l.customer_id = c.id where c.user_id = $1`, [userId]))?.b ?? 0;
+const ledgerSum = async (userId: string) => Number((await one(`select coalesce(sum(t.points),0) s from loyalty_transactions t join customers c on c.id = t.customer_id where c.user_id = $1`, [userId])).s);
+
+const products: any = {};
+async function fillCart(a: Actor, lines: [string, number][]) {
+  for (const [slug, qty] of lines) {
+    const r = await call(a, 'POST', 'cart/items', { productId: products[slug].id, qty, mode: 'set' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+  }
+}
+/** Enough of a product to pass the €10 minimum order of the nearest delivery zone. */
+const qtyFor = (slug: string, minCents = 1200) => Math.min(20, Math.max(1, Math.ceil(minCents / products[slug].price_cents)));
+const ADDRESS = { postcode: '1012 JS', houseNumber: '1', addition: '' };   // Dam 1, Amsterdam (≈ 1 km from the default shop origin)
+const checkoutBody = (email: string, extra: object = {}) => ({ name: 'Test Klant', email, phone: '0612345678', ...ADDRESS, instructions: '', paymentMethod: 'ideal', acceptTerms: true, ...extra });
+const payId = (checkoutUrl: string) => checkoutUrl.split('/testbetaling/')[1]!;
+async function checkoutAndPay(a: Actor, email: string, outcome = 'paid', key = crypto.randomUUID()) {
+  const r = await call(a, 'POST', 'create-order', checkoutBody(email), { 'x-idempotency-key': key });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const p = await call(null, 'POST', `test-payment/${payId(r.data.checkoutUrl)}`, { outcome });
+  assert.equal(p.status, 200, JSON.stringify(p.data));
+  return r.data as { number: string; accessToken: string; checkoutUrl: string };
+}
+
+before(async () => {
+  await resetDb({ seed: true, quiet: true });
+  gw = await import('./harness/gateway.mts');
+  server = await gw.startGateway();
+  db = new pg.Client(DB_URL);
+  await db.connect();
+  // Tests may run at any time of day: open 24/7 for the test database only.
+  await db.query(`update business_settings set value = jsonb_set(value, '{days}', (select jsonb_agg(jsonb_build_object('day', d, 'open', '00:00', 'close', '23:59', 'closed', false)) from generate_series(0,6) d)) || '{"lastOrderMinutesBeforeClose":0}' where key = 'hours'`);
+  for (const r of (await db.query(`select id, slug, price_cents, points, stock from products where deleted_at is null`)).rows) products[r.slug] = r;
+});
+after(async () => {
+  await db?.end();
+  server?.close();
+  await gw?.closePool();
+  const { closeDb } = await import('../supabase/functions/_shared/db.ts');
+  await closeDb();
+});
+
+// ═════════════ 1. Public catalogue (anon) ═════════════
+test('anon: public RPCs return the catalogue', async () => {
+  const sb = client();
+  const cfg = await sb.rpc('get_public_config');
+  assert.equal(cfg.error, null);
+  assert.equal(cfg.data.store.name, 'Nachtdraken');
+  assert.ok(cfg.data.categories.length >= 10);
+  assert.equal(cfg.data.loyalty.awardOn, 'paid');
+  const list = await sb.rpc('list_products', { p_limit: 200 });
+  assert.equal(list.error, null);
+  assert.ok(list.data.products.length >= 60, `products: ${list.data.products.length}`);
+  const prod = await sb.rpc('get_product', { p_slug: list.data.products[0].slug });
+  assert.equal(prod.data.product.slug, list.data.products[0].slug);
+  const sug = await sb.rpc('search_suggest', { p_q: 'cola' });
+  assert.ok(sug.data.products.length > 0);
+  const home = await sb.rpc('get_home');
+  assert.equal(home.error, null);
+  assert.ok(Array.isArray(home.data.banners));
+  const me = await sb.rpc('get_me');
+  assert.equal(me.data, null);
+});
+
+test('anon: private tables and privileged functions are not reachable', async () => {
+  for (const t of ['customers', 'orders', 'payments', 'email_logs', 'loyalty_transactions', 'admin_users', 'audit_logs', 'business_settings', 'support_tickets', 'order_notes', 'discount_codes']) {
+    const r = await gw.asUser(null, `select * from public.${t} limit 1`);
+    assert.ok(r.error, `anon must not read ${t}`);
+  }
+  const sb = client();
+  for (const fn of ['apply_points', 'award_order_points', 'my_points']) {
+    const r = await sb.rpc(fn, {});
+    assert.ok(r.error, `anon must not execute ${fn}`);
+  }
+  // Inactive products / categories are hidden even from direct table reads.
+  await db.query(`update products set available = false where slug = $1`, [Object.keys(products)[0]]);
+  const hiddenCat = await one(`select id from product_categories order by sort desc limit 1`);
+  await db.query(`update product_categories set active = false where id = $1`, [hiddenCat.id]);
+  const visible = await gw.asUser(null, `select count(*)::int n from public.products where category_id = $1`, [hiddenCat.id]);
+  assert.equal(visible.rows![0].n, 0, 'products of an inactive category are not visible');
+  await db.query(`update product_categories set active = true where id = $1`, [hiddenCat.id]);
+  await db.query(`update products set available = true where slug = $1`, [Object.keys(products)[0]]);
+});
+
+// ═════════════ 2. Accounts + RLS between customers ═════════════
+let A: Actor, B: Actor;
+test('auth: sign-up needs e-mail confirmation; trigger creates profile, customer, loyalty account and welcome points', async () => {
+  const sb = client();
+  await sb.auth.signUp({ email: 'anna@example.com', password: 'geheim-wachtwoord-1', options: { data: { name: 'Anna de Vries', marketing: true } } });
+  const early = await sb.auth.signInWithPassword({ email: 'anna@example.com', password: 'geheim-wachtwoord-1' });
+  assert.match(early.error?.message ?? '', /not confirmed/i);
+  const mail = (await (await fetch(`${gw.BASE}/__harness/mail`)).json()).find((m: any) => m.to === 'anna@example.com');
+  const v = await sb.auth.verifyOtp({ token_hash: mail.tokenHash, type: 'signup' });
+  assert.equal(v.error, null);
+  A = { sb: authed(v.data.session!.access_token), token: v.data.session!.access_token, userId: v.data.user!.id, email: 'anna@example.com' };
+  const me = await A.sb.rpc('get_me');
+  assert.equal(me.data.name, 'Anna de Vries');
+  assert.equal(me.data.role, 'customer');
+  assert.equal(me.data.pointsBalance, 25, 'welcome points');
+  assert.equal(me.data.marketingConsent, true);
+  B = await signUpAndConfirm('bram@example.com', 'ander-wachtwoord-2', 'Bram Jansen');
+  B.sb = authed(B.token!);
+  const welcome = await one(`select count(*)::int n from email_logs where to_email = 'anna@example.com' and template_key = 'welcome'`);
+  assert.equal(welcome.n, 1, 'welcome e-mail queued once');
+});
+
+test('auth: a role in user metadata does not make anyone staff', async () => {
+  const sb = client();
+  await sb.auth.signUp({ email: 'sneaky@example.com', password: 'wachtwoord-123', options: { data: { name: 'Sneaky', role: 'admin', staff: true } } });
+  const mail = (await (await fetch(`${gw.BASE}/__harness/mail`)).json()).find((m: any) => m.to === 'sneaky@example.com');
+  const v = await sb.auth.verifyOtp({ token_hash: mail.tokenHash, type: 'signup' });
+  const s: Actor = { sb: authed(v.data.session!.access_token), token: v.data.session!.access_token };
+  assert.equal((await s.sb.rpc('get_me')).data.role, 'customer');
+  assert.equal((await call(s, 'GET', 'admin-management/dashboard')).status, 403);
+  assert.equal((await call(s, 'GET', 'admin-management/staff')).status, 403);
+});
+
+test('RLS: customers only see their own data', async () => {
+  await call(A, 'POST', 'account/addresses', { label: 'Thuis', ...ADDRESS, instructions: 'Bel 2x' });
+  await call(B, 'POST', 'account/addresses', { label: 'Werk', postcode: '1017 CT', houseNumber: '1', addition: '' });
+  const aAddr = await A.sb.rpc('my_addresses');
+  assert.equal(aAddr.data.length, 1);
+  assert.equal(aAddr.data[0].label, 'Thuis');
+  for (const t of ['customers', 'addresses', 'loyalty_accounts', 'loyalty_transactions', 'profiles']) {
+    const r = await gw.asUser(A.userId!, `select * from public.${t}`);
+    assert.equal(r.error, undefined, `${t}: ${r.error}`);
+    const foreign = r.rows!.filter((row: any) => JSON.stringify(row).includes('bram@example.com') || row.label === 'Werk' || (row.user_id && row.user_id !== A.userId) || (t === 'profiles' && row.id !== A.userId));
+    assert.equal(foreign.length, 0, `A sees B's ${t}`);
+    assert.ok(r.rows!.length >= 1, `A sees own ${t}`);
+  }
+  for (const t of ['email_logs', 'payments', 'order_notes', 'customer_notes', 'audit_logs', 'admin_users', 'discount_codes', 'business_settings']) {
+    const r = await gw.asUser(A.userId!, `select * from public.${t}`);
+    assert.ok(r.error || r.rows!.length === 0, `customer must not read ${t}`);
+  }
+  // Writes from the browser are impossible (all writes go through Edge Functions).
+  const w = await gw.asUser(A.userId!, `update public.loyalty_accounts set balance = 99999`);
+  assert.ok(w.error, 'direct balance update must fail');
+  const w2 = await gw.asUser(A.userId!, `insert into public.admin_users (user_id, role) values ($1, 'admin')`, [A.userId]);
+  assert.ok(w2.error, 'self-promotion must fail');
+});
+
+// ═════════════ 3. Cart, checkout, payment, loyalty ═════════════
+let guestOrder: { number: string; accessToken: string };
+test('guest: cart → delivery check → checkout → test payment → order page', async () => {
+  const g: Actor = { sb: client() };
+  const slugs = Object.keys(products).filter((s) => products[s].stock == null || products[s].stock > 5);
+  await fillCart(g, [[slugs[0]!, 2], [slugs[1]!, 1], [slugs[2]!, 3]]);
+  assert.ok(g.cart, 'cart token issued');
+  const cart = await call(g, 'GET', 'cart');
+  assert.equal(cart.data.totals.lines.length, 3);
+  const dc = await call(g, 'POST', 'validate-delivery-area', ADDRESS);
+  assert.equal(dc.status, 200, JSON.stringify(dc.data));
+  assert.equal(dc.data.found, true);
+  assert.equal(dc.data.deliverable, true, JSON.stringify(dc.data));
+  const far = await call(g, 'POST', 'validate-delivery-area', { postcode: '9712 HN', houseNumber: '1' });   // Grote Markt, Groningen
+  assert.equal(far.data.found, true, JSON.stringify(far.data));
+  assert.equal(far.data.deliverable, false);
+  const preview = await call(g, 'POST', 'cart/preview', ADDRESS);
+  assert.equal(preview.status, 200);
+  assert.ok(preview.data.totals.totalCents > 0);
+
+  const key = crypto.randomUUID();
+  const r1 = await call(g, 'POST', 'create-order', checkoutBody('gast@example.com'), { 'x-idempotency-key': key });
+  assert.equal(r1.status, 200, JSON.stringify(r1.data));
+  assert.match(r1.data.checkoutUrl, /\/testbetaling\//);
+  const r2 = await call(g, 'POST', 'create-order', checkoutBody('gast@example.com'), { 'x-idempotency-key': key });
+  assert.equal(r2.data.number, r1.data.number, 'same idempotency key → same order');
+  assert.equal((await one(`select count(*)::int n from orders where contact_email = 'gast@example.com'`)).n, 1, 'no duplicate order');
+
+  const before = await call(null, 'GET', `get-order/${r1.data.number}`);
+  assert.equal(before.status, 404, 'no access without token/e-mail');
+  const pay = await call(null, 'POST', `test-payment/${payId(r1.data.checkoutUrl)}`, { outcome: 'paid' });
+  assert.equal(pay.status, 200);
+  const again = await call(null, 'POST', `test-payment/${payId(r1.data.checkoutUrl)}`, { outcome: 'paid' });
+  assert.equal(again.status, 409, 'payment cannot be confirmed twice');
+  const o = await call(null, 'GET', `get-order/${r1.data.number}?t=${r1.data.accessToken}`);
+  assert.equal(o.status, 200);
+  assert.equal(o.data.status, 'new');
+  assert.equal(o.data.paymentStatus, 'paid');
+  assert.equal(o.data.isGuest, true);
+  assert.equal(o.data.liveTracking, false);
+  const byMail = await call(null, 'GET', `get-order/${r1.data.number}?email=GAST@example.com`);
+  assert.equal(byMail.status, 200, 'guest can look up with the order e-mail');
+  const wrongMail = await call(null, 'GET', `get-order/${r1.data.number}?email=iemand@example.com`);
+  assert.equal(wrongMail.status, 404);
+  const mails = (await db.query(`select template_key, status from email_logs where order_id = (select id from orders where number = $1)`, [r1.data.number])).rows;
+  assert.ok(mails.some((m) => m.template_key === 'order_confirmation' && ['logged', 'queued'].includes(m.status)), JSON.stringify(mails));
+  const cartAfter = await call(g, 'GET', 'cart');
+  assert.equal(cartAfter.data.totals.lines.length, 0, 'cart emptied after payment');
+  guestOrder = r1.data;
+  const pts = await one(`select count(*)::int n from loyalty_transactions t join orders o on o.id = t.order_id where o.number = $1`, [r1.data.number]);
+  assert.equal(pts.n, 0, 'guests earn no points');
+});
+
+test('loyalty: points only after confirmed payment, exactly once', async () => {
+  const start = await balance(A.userId!);
+  A.cart = undefined;
+  const slug = Object.keys(products).find((s) => products[s].points > 0 && (products[s].stock == null || products[s].stock > 5))!;
+  const qty = qtyFor(slug);
+  await fillCart(A, [[slug, qty]]);
+  const r = await call(A, 'POST', 'create-order', checkoutBody(A.email!), { 'x-idempotency-key': crypto.randomUUID() });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const order = await one(`select id, points_to_earn from orders where number = $1`, [r.data.number]);
+  assert.equal(order.points_to_earn, products[slug].points * qty);
+  assert.equal(await balance(A.userId!), start, 'nothing credited before payment');
+  await call(null, 'POST', `test-payment/${payId(r.data.checkoutUrl)}`, { outcome: 'paid' });
+  assert.equal(await balance(A.userId!), start + order.points_to_earn, 'credited on payment');
+  // Awarding again (manual fallback, delivered status) never doubles it.
+  const admin = await adminActor();
+  const aw = await call(admin, 'POST', 'calculate-loyalty-points/award', { order: r.data.number });
+  assert.equal(aw.data.awarded, 0);
+  assert.equal(await balance(A.userId!), start + order.points_to_earn);
+  assert.equal(await balance(A.userId!), await ledgerSum(A.userId!), 'balance equals ledger');
+  const mine = await A.sb.rpc('my_points');
+  assert.equal(mine.data.balance, start + order.points_to_earn);
+});
+
+test('loyalty: failed payment earns nothing and releases stock', async () => {
+  const start = await balance(A.userId!);
+  const slug = Object.keys(products).find((s) => products[s].points > 0)!;
+  await db.query(`update products set stock = 20 where slug = $1`, [slug]);   // stock tracking on for this product
+  const stock0 = 20;
+  const qty = qtyFor(slug);
+  await fillCart(A, [[slug, qty]]);
+  const r = await call(A, 'POST', 'create-order', checkoutBody(A.email!), { 'x-idempotency-key': crypto.randomUUID() });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal((await one(`select stock from products where slug = $1`, [slug])).stock, stock0 - qty, 'stock reserved');
+  await call(null, 'POST', `test-payment/${payId(r.data.checkoutUrl)}`, { outcome: 'failed' });
+  assert.equal((await one(`select stock from products where slug = $1`, [slug])).stock, stock0, 'stock released');
+  assert.equal(await balance(A.userId!), start);
+  const o = await call(A, 'GET', `get-order/${r.data.number}`);
+  assert.equal(o.data.status, 'payment_failed');
+  const moves = await one(`select count(*)::int n from inventory_movements m join products p on p.id = m.product_id where p.slug = $1`, [slug]);
+  assert.ok(moves.n >= 2, 'inventory movements recorded');
+  await call(A, 'DELETE', 'cart');
+});
+
+test('loyalty: redeem — balance check, one voucher, concurrency, cancel returns points', async () => {
+  const admin = await adminActor();
+  const rewards = (await A.sb.rpc('my_points')).data.rewards;
+  const cheapest = rewards[0];
+  const bal = await balance(A.userId!);
+  if (bal >= cheapest.points_cost) {
+    await call(admin, 'POST', `admin-management/customers/${(await one(`select id from customers where user_id = $1`, [A.userId])).id}/points`,
+      { points: -(bal - cheapest.points_cost + 1), description: 'Test: saldo net onder beloning' }, { 'x-idempotency-key': crypto.randomUUID() });
+  }
+  const low = await call(A, 'POST', 'redeem-loyalty-points', { rewardId: cheapest.id });
+  assert.equal(low.status, 409);
+  assert.equal(low.data.code, 'insufficient_points');
+
+  const custId = (await one(`select id from customers where user_id = $1`, [A.userId])).id;
+  const key = crypto.randomUUID();
+  const adj1 = await call(admin, 'POST', `admin-management/customers/${custId}/points`, { points: cheapest.points_cost, description: 'Test: bijboeking' }, { 'x-idempotency-key': key });
+  const adj2 = await call(admin, 'POST', `admin-management/customers/${custId}/points`, { points: cheapest.points_cost, description: 'Test: bijboeking' }, { 'x-idempotency-key': key });
+  assert.equal(adj1.data.duplicate, false);
+  assert.equal(adj2.data.duplicate, true, 'same idempotency key → booked once');
+  const enough = await balance(A.userId!);
+  assert.ok(enough >= cheapest.points_cost && enough < 2 * cheapest.points_cost);
+
+  // Two redemptions at the same time: exactly one wins.
+  const [x, y] = await Promise.all([call(A, 'POST', 'redeem-loyalty-points', { rewardId: cheapest.id }), call(A, 'POST', 'redeem-loyalty-points', { rewardId: cheapest.id })]);
+  assert.deepEqual([x.status, y.status].sort(), [201, 409], `${x.status}/${y.status} ${JSON.stringify([x.data, y.data])}`);
+  const won = x.status === 201 ? x.data : y.data;
+  assert.equal(await balance(A.userId!), enough - cheapest.points_cost);
+  assert.ok(await balance(A.userId!) >= 0);
+  const c1 = await call(A, 'POST', 'redeem-loyalty-points/cancel', { redemptionId: won.redemption.id });
+  assert.equal(c1.status, 200);
+  assert.equal(await balance(A.userId!), enough, 'points returned');
+  const c2 = await call(A, 'POST', 'redeem-loyalty-points/cancel', { redemptionId: won.redemption.id });
+  assert.equal(c2.status, 409, 'cannot cancel twice');
+  assert.equal(await balance(A.userId!), enough);
+  // B cannot cancel A's voucher.
+  const again = await call(A, 'POST', 'redeem-loyalty-points', { rewardId: cheapest.id });
+  const steal = await call(B, 'POST', 'redeem-loyalty-points/cancel', { redemptionId: again.data.redemption.id });
+  assert.equal(steal.status, 404);
+  await call(A, 'POST', 'redeem-loyalty-points/cancel', { redemptionId: again.data.redemption.id });
+  assert.equal(await balance(A.userId!), await ledgerSum(A.userId!), 'balance equals ledger');
+});
+
+test('loyalty: voucher used at checkout; cancellation refunds and reverses earned + redeemed points', async () => {
+  const rewards = (await A.sb.rpc('my_points')).data.rewards;
+  const reward = rewards[0];
+  const start = await balance(A.userId!);
+  assert.ok(start >= reward.points_cost);
+  const slug = Object.keys(products).find((s) => products[s].points > 0 && products[s].price_cents >= 300 && (products[s].stock == null || products[s].stock > 10))!;
+  await fillCart(A, [[slug, 6]]);
+  const put = await call(A, 'PUT', 'cart/reward', { rewardId: reward.id });
+  assert.equal(put.status, 200, JSON.stringify(put.data));
+  assert.equal(put.data.totals.rewardDiscountCents, reward.discount_cents);
+  assert.equal(await balance(A.userId!), start - reward.points_cost, 'points deducted when voucher is created');
+  const o = await checkoutAndPay(A, A.email!);
+  const ord = await one(`select id, points_to_earn, points_redeemed, total_cents from orders where number = $1`, [o.number]);
+  assert.equal(ord.points_redeemed, reward.points_cost);
+  assert.equal(await balance(A.userId!), start - reward.points_cost + ord.points_to_earn);
+  assert.equal((await one(`select status from loyalty_redemptions where order_id = $1`, [ord.id])).status, 'used');
+
+  const admin = await adminActor();
+  const cust = await call(A, 'POST', `manage-order-status/${o.number}/cancel`, { reason: 'Test' });
+  assert.equal(cust.status, 403, 'customers cannot cancel via staff function');
+  const cancel = await call(admin, 'POST', `manage-order-status/${o.number}/cancel`, { reason: 'Klant belde af' });
+  assert.equal(cancel.status, 200, JSON.stringify(cancel.data));
+  assert.equal(cancel.data.refunded, ord.total_cents);
+  assert.equal(await balance(A.userId!), start, 'earned points taken back, redeemed points returned');
+  const twice = await call(admin, 'POST', `manage-order-status/${o.number}/cancel`, { reason: 'Nog eens' });
+  assert.equal(twice.status, 409);
+  assert.equal(await balance(A.userId!), start);
+  assert.equal(await balance(A.userId!), await ledgerSum(A.userId!));
+  const dup = await one(`select count(*)::int n from (select idempotency_key from loyalty_transactions group by idempotency_key having count(*) > 1) d`);
+  assert.equal(dup.n, 0, 'no duplicate ledger keys');
+});
+
+// ═════════════ 4. Staff / admin ═════════════
+let adminCache: Actor | null = null;
+async function adminActor(): Promise<Actor> {
+  if (adminCache) return adminCache;
+  // First admin, exactly as SUPABASE_SETUP.md describes: create the user in Supabase Auth, then one SQL insert.
+  const r = await fetch(`${gw.BASE}/auth/v1/admin/users`, { method: 'POST', headers: { authorization: `Bearer ${gw.SERVICE_KEY}`, apikey: gw.SERVICE_KEY, 'content-type': 'application/json' },
+    body: JSON.stringify({ email: 'eigenaar@example.com', password: 'beheer-wachtwoord-9', email_confirm: true, app_metadata: { staff: true }, user_metadata: { name: 'Eigenaar' } }) });
+  const u = await r.json();
+  await db.query(`insert into admin_users (user_id, role) values ($1, 'admin')`, [u.id]);
+  adminCache = await login('eigenaar@example.com', 'beheer-wachtwoord-9');
+  return adminCache;
+}
+
+test('staff: order status flow, ID check, notes, e-mails', async () => {
+  const admin = await adminActor();
+  assert.equal((await admin.sb.rpc('get_me')).data.role, 'admin');
+  const staffRes = await call(admin, 'POST', 'admin-management/staff', { name: 'Medewerker', email: 'staff@example.com', password: 'staff-wachtwoord-1', role: 'staff' });
+  assert.equal(staffRes.status, 201, JSON.stringify(staffRes.data));
+  const staff = await login('staff@example.com', 'staff-wachtwoord-1');
+  assert.equal((await one(`select count(*)::int n from customers where user_id = $1`, [staff.userId])).n, 0, 'staff accounts are not shop customers');
+  const o = guestOrder.number;
+  assert.equal((await call(B, 'POST', `manage-order-status/${o}/status`, { status: 'preparing' })).status, 403);
+  for (const s of ['preparing', 'ready', 'out_for_delivery', 'delivered']) {
+    const r = await call(staff, 'POST', `manage-order-status/${o}/status`, { status: s });
+    assert.equal(r.status, 200, `${s}: ${JSON.stringify(r.data)}`);
+  }
+  const back = await call(staff, 'POST', `manage-order-status/${o}/status`, { status: 'preparing' });
+  assert.equal(back.status, 409, 'no going back');
+  const note = await call(staff, 'POST', `manage-order-status/${o}/notes`, { body: 'Klant was erg vriendelijk' });
+  assert.equal(note.status, 201);
+  const view = await call(null, 'GET', `get-order/${o}?t=${guestOrder.accessToken}`);
+  assert.equal(view.data.status, 'delivered');
+  assert.equal(view.data.history.length, 5 + 1);
+  assert.ok(!JSON.stringify(view.data).includes('vriendelijk'), 'internal notes never reach the customer');
+  const mails = (await db.query(`select template_key from email_logs where order_id = (select id from orders where number = $1)`, [o])).rows.map((r) => r.template_key);
+  assert.ok(mails.includes('delivery_confirmation'), mails.join(','));
+  assert.ok(mails.includes('order_status'), mails.join(','));
+  // Staff are not admins.
+  assert.equal((await call(staff, 'POST', `refund-order/${o}`, { amountCents: 100, reason: 'Test' })).status, 403);
+  assert.equal((await call(staff, 'PUT', 'admin-management/settings/loyalty', { enabled: true, welcomePoints: 1, rewardReminderEnabled: true, awardOn: 'paid' })).status, 403);
+  assert.equal((await call(staff, 'GET', 'admin-management/staff')).status, 403);
+});
+
+test('admin: partial refund with idempotency; points reversed pro rata', async () => {
+  const admin = await adminActor();
+  const slug = Object.keys(products).find((s) => products[s].points > 0 && (products[s].stock == null || products[s].stock > 10))!;
+  await fillCart(B, [[slug, 4]]);
+  const start = await balance(B.userId!);
+  const o = await checkoutAndPay(B, B.email!);
+  const ord = await one(`select id, total_cents, points_to_earn from orders where number = $1`, [o.number]);
+  assert.equal(await balance(B.userId!), start + ord.points_to_earn);
+  const half = Math.floor(ord.total_cents / 2);
+  const key = crypto.randomUUID();
+  const r1 = await call(admin, 'POST', `refund-order/${o.number}`, { amountCents: half, reason: 'Product beschadigd' }, { 'x-idempotency-key': key });
+  assert.equal(r1.status, 200, JSON.stringify(r1.data));
+  const r2 = await call(admin, 'POST', `refund-order/${o.number}`, { amountCents: half, reason: 'Product beschadigd' }, { 'x-idempotency-key': key });
+  assert.equal(r2.data.duplicate, true);
+  assert.equal((await one(`select refunded_cents from payments where order_id = $1`, [ord.id])).refunded_cents, half, 'refunded once');
+  assert.equal(await balance(B.userId!), start + ord.points_to_earn - r1.data.pointsReversed);
+  const tooMuch = await call(admin, 'POST', `refund-order/${o.number}`, { amountCents: ord.total_cents, reason: 'Te veel' });
+  assert.equal(tooMuch.status, 400);
+  const rest = await call(admin, 'POST', `refund-order/${o.number}`, { amountCents: ord.total_cents - half, reason: 'Rest' });
+  assert.equal(rest.status, 200);
+  assert.equal(await balance(B.userId!), start, 'full refund → all earned points reversed');
+  assert.equal((await one(`select payment_status from orders where id = $1`, [ord.id])).payment_status, 'refunded');
+});
+
+test('admin: dashboard, catalogue CRUD, settings, audit log', async () => {
+  const admin = await adminActor();
+  const d = await call(admin, 'GET', 'admin-management/dashboard?days=30');
+  assert.equal(d.status, 200);
+  assert.ok(d.data.orders >= 1);
+  assert.deepEqual(d.data.integrations, { payments: 'test', email: 'log' });
+  const cats = await call(admin, 'GET', 'admin-management/categories');
+  const p = await call(admin, 'POST', 'admin-management/products', {
+    name: 'Testproduct Nachtsnack', description: 'Test', categoryId: cats.data.categories[0].id, priceCents: 249, promoPriceCents: 199,
+    depositCents: 0, unitLabel: '100 g', points: 5, imageUrl: null, stock: 10, available: true,
+  });
+  assert.equal(p.status, 201, JSON.stringify(p.data));
+  assert.equal((await client().rpc('get_product', { p_slug: p.data.slug })).data.product.effectivePriceCents, 199, 'visible in shop immediately');
+  const bad = await call(admin, 'POST', 'admin-management/products', { name: 'X', categoryId: null, priceCents: 100, promoPriceCents: 150 });
+  assert.equal(bad.status, 400);
+  const patch = await call(admin, 'PATCH', `admin-management/products/${p.data.id}`, { stock: 3 });
+  assert.equal(patch.status, 200);
+  assert.equal((await one(`select count(*)::int n from inventory_movements where product_id = $1 and reason = 'voorraadtelling'`, [p.data.id])).n, 1);
+  assert.equal((await one(`select count(*)::int n from price_history where product_id = $1`, [p.data.id])).n, 1);
+  const code = await call(admin, 'POST', 'admin-management/discount-codes', { code: 'nacht5', kind: 'fixed', value: 500, minOrderCents: 1500 });
+  assert.equal(code.status, 201);
+  assert.equal(code.data.code, 'NACHT5');
+  const dupCode = await call(admin, 'POST', 'admin-management/discount-codes', { code: 'NACHT5', kind: 'fixed', value: 500 });
+  assert.equal(dupCode.status, 409);
+  const set = await call(admin, 'PUT', 'admin-management/settings/loyalty', { enabled: true, welcomePoints: 30, rewardReminderEnabled: true, awardOn: 'delivered' });
+  assert.equal(set.status, 200);
+  assert.equal((await client().rpc('get_public_config')).data.loyalty.awardOn, 'delivered');
+  await call(admin, 'PUT', 'admin-management/settings/loyalty', { enabled: true, welcomePoints: 25, rewardReminderEnabled: true, awardOn: 'paid' });
+  const audit = await call(admin, 'GET', 'admin-management/audit');
+  assert.ok(audit.data.entries.some((e: any) => e.action === 'order.refund'));
+  const del = await call(admin, 'DELETE', `admin-management/products/${p.data.id}`);
+  assert.equal(del.status, 200);
+  assert.equal((await client().rpc('get_product', { p_slug: p.data.slug })).data, null, 'deleted product disappears from the shop');
+  const self = await call(admin, 'PATCH', `admin-management/staff/${admin.userId}`, { role: 'staff' });
+  assert.equal(self.status, 400, 'cannot demote yourself');
+});
+
+// ═════════════ 5. Storage ═════════════
+test('storage: staff upload → public URL → product image; customers and wrong types are refused', async () => {
+  const admin = await adminActor();
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360f8cfc0f01f0005fe02fea7d6a5e90000000049454e44ae426082', 'hex');
+  const up = (a: Actor, bucket: string, name: string, type = 'image/png', bodyBuf: Buffer = png) =>
+    fetch(`${gw.BASE}/storage/v1/object/${bucket}/${name}`, { method: 'POST', headers: { authorization: `Bearer ${a.token}`, apikey: gw.ANON_KEY, 'content-type': type }, body: bodyBuf });
+  const ok = await up(admin, 'product-images', '2026/test.png');
+  assert.equal(ok.status, 200, await ok.clone().text());
+  const denied = await up(A, 'product-images', '2026/hack.png');
+  assert.equal(denied.status, 400);
+  assert.match(await denied.text(), /row-level security/);
+  const html = await up(admin, 'product-images', '2026/x.html', 'text/html', Buffer.from('<script>alert(1)</script>'));
+  assert.equal(html.status, 400, 'MIME type not allowed');
+  const big = await up(admin, 'product-images', '2026/big.png', 'image/png', Buffer.alloc(6 * 1024 * 1024));
+  assert.equal(big.status, 400, 'size limit');
+  const url = `${gw.BASE}/storage/v1/object/public/product-images/2026/test.png`;
+  assert.equal((await fetch(url)).status, 200, 'public read');
+  // supabase-js upload from the browser code path (admin uploads directly to Storage)
+  const { error } = await admin.sb.storage.from('category-images').upload('2026/cat.png', png, { contentType: 'image/png' });
+  assert.equal(error, null);
+  // A Blob/File (what the admin image uploader passes) is sent as multipart/form-data; the part's type is checked.
+  const blobUp = await admin.sb.storage.from('product-images').upload('2026/blob.webp', new Blob([png], { type: 'image/webp' }));
+  assert.equal(blobUp.error, null);
+  const badBlob = await admin.sb.storage.from('product-images').upload('2026/blob.html', new Blob(['<script>alert(1)</script>'], { type: 'text/html' }));
+  assert.ok(badBlob.error, 'HTML inside multipart is refused too');
+  const prodSlug = Object.keys(products)[3]!;
+  const full = await call(admin, 'GET', `admin-management/products/${products[prodSlug].id}`);
+  const pr = full.data.product;
+  const save = await call(admin, 'PUT', `admin-management/products/${pr.id}`, {
+    name: pr.name, description: pr.description, categoryId: pr.category_id, priceCents: pr.price_cents, promoPriceCents: pr.promo_price_cents,
+    depositCents: pr.deposit_cents, unitLabel: pr.unit_label, unitPriceLabel: pr.unit_price_label, points: pr.points, imageUrl: url,
+    imageCredit: '', imageSourceUrl: '', imageLicense: '', stock: pr.stock, available: pr.available, ageRestricted: pr.age_restricted, isBundle: pr.is_bundle,
+    featured: pr.featured, isNew: pr.is_new, tags: pr.tags, sort: pr.sort, bundleItems: [],
+  });
+  assert.equal(save.status, 200, JSON.stringify(save.data));
+  assert.equal((await client().rpc('get_product', { p_slug: prodSlug })).data.product.imageUrl, url, 'shop shows the new image right away');
+  const img = await one(`select storage_bucket, storage_path from product_images where product_id = $1 and is_primary`, [pr.id]);
+  assert.deepEqual(img, { storage_bucket: 'product-images', storage_path: '2026/test.png' });
+  const foreign = await call(admin, 'PUT', `admin-management/products/${pr.id}`, { ...save.data, name: pr.name, categoryId: pr.category_id, priceCents: pr.price_cents, imageUrl: 'https://evil.example/x.png' });
+  assert.equal(foreign.status, 400, 'only own Storage URLs or site paths');
+});
+
+// ═════════════ 6. Support, consent, GDPR, jobs, misc ═════════════
+test('support: ticket from guest, staff reply, e-mails', async () => {
+  const r = await call(null, 'POST', 'create-support-ticket', { name: 'Gast Vraag', email: 'gast@example.com', orderNumber: guestOrder.number, category: 'bestelling', subject: 'Waar blijft mijn bestelling?', message: 'Hoi, ik wacht al een tijdje op mijn bestelling.' });
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  assert.ok(r.data.ticketNumber >= 501);
+  const t = await one(`select id, order_id from support_tickets where number = $1`, [r.data.ticketNumber]);
+  assert.ok(t.order_id, 'linked to the order because the e-mail matches');
+  const r2 = await call(null, 'POST', 'create-support-ticket', { name: 'Iemand', email: 'ander@example.com', orderNumber: guestOrder.number, category: 'bestelling', subject: 'Andermans order', message: 'Probeer een ander zijn order te koppelen.' });
+  assert.equal((await one(`select order_id from support_tickets where number = $1`, [r2.data.ticketNumber])).order_id, null, 'not linked with a different e-mail');
+  const invalid = await call(null, 'POST', 'create-support-ticket', { name: 'X', email: 'geen-mail', subject: 'a', message: 'kort' });
+  assert.equal(invalid.status, 400);
+  const admin = await adminActor();
+  const reply = await call(admin, 'POST', `admin-management/support/${t.id}/reply`, { body: 'Hij is onderweg!', close: true });
+  assert.equal(reply.status, 200);
+  const keys = (await db.query(`select template_key from email_logs where to_email = 'gast@example.com'`)).rows.map((x) => x.template_key);
+  assert.ok(keys.includes('support_received') && keys.includes('support_reply'), keys.join(','));
+});
+
+test('marketing: consent is required, unsubscribe works without login, campaign respects it', async () => {
+  const admin = await adminActor();
+  const dry = await call(admin, 'POST', 'send-marketing-email', { segment: 'alle', subject: 'Nachtactie', message: 'Vanavond 10% korting op alles!', dryRun: true });
+  assert.equal(dry.status, 200);
+  const consenting = (await one(`select count(*)::int n from customers where marketing_consent and status = 'actief' and merged_into is null`)).n;
+  assert.equal(dry.data.recipients, consenting);
+  const tok = (await one(`select unsubscribe_token from customers where user_id = $1`, [A.userId])).unsubscribe_token;
+  const un = await call(null, 'POST', `account/unsubscribe/one-click?token=${tok}`, {});
+  assert.equal(un.status, 200);
+  assert.equal((await one(`select marketing_consent from customers where user_id = $1`, [A.userId])).marketing_consent, false);
+  const bad = await call(null, 'POST', 'account/unsubscribe', { token: 'x'.repeat(30) });
+  assert.equal(bad.status, 404);
+  const send = await call(admin, 'POST', 'send-marketing-email', { segment: 'alle', subject: 'Nachtactie', message: 'Vanavond 10% korting op alles!' }, { 'x-idempotency-key': 'campagne-test-1' });
+  assert.equal(send.status, 200, JSON.stringify(send.data));
+  const toA = await one(`select count(*)::int n from email_logs where template_key = 'promotion' and to_email = $1 and status in ('queued','sent','logged')`, [A.email]);
+  assert.equal(toA.n, 0, 'unsubscribed customer gets nothing');
+  const again = await call(admin, 'POST', 'send-marketing-email', { segment: 'alle', subject: 'Nachtactie', message: 'Vanavond 10% korting op alles!' }, { 'x-idempotency-key': 'campagne-test-1' });
+  assert.equal(again.status, 409, 'campaign cannot be sent twice');
+  const promo = await one(`select html from email_logs where template_key = 'promotion' and html is not null limit 1`);
+  if (promo) assert.match(promo.html, /Afmelden/);
+});
+
+test('scheduled jobs need the cron secret or a staff login', async () => {
+  assert.equal((await call(null, 'POST', 'scheduled-jobs?job=emails', {})).status, 401);
+  assert.equal((await call(null, 'POST', 'scheduled-jobs?job=emails', {}, { 'x-cron-secret': 'fout' })).status, 401);
+  const ok = await call(null, 'POST', 'scheduled-jobs?job=emails', {}, { 'x-cron-secret': 'harness-cron-secret' });
+  assert.equal(ok.status, 200, JSON.stringify(ok.data));
+  assert.equal((await call(null, 'POST', 'scheduled-jobs?job=expire', {}, { 'x-cron-secret': 'harness-cron-secret' })).status, 200);
+  assert.equal((await call(null, 'POST', 'scheduled-jobs?job=daily', {}, { 'x-cron-secret': 'harness-cron-secret' })).status, 200);
+  assert.equal((await call(null, 'POST', 'abandoned-cart', {}, { 'x-cron-secret': 'harness-cron-secret' })).status, 200);
+  const queued = await one(`select count(*)::int n from email_logs where status = 'queued' and send_after <= now()`);
+  assert.equal(queued.n, 0, 'email worker processed the queue');
+});
+
+test('account: profile, password change, export, delete (GDPR)', async () => {
+  const p = await call(B, 'PATCH', 'account', { name: 'Bram J.', marketingConsent: true });
+  assert.equal(p.status, 200);
+  assert.equal((await B.sb.rpc('get_me')).data.name, 'Bram J.');
+  const wrong = await call(B, 'POST', 'account/password', { current: 'fout-fout', password: 'nieuw-wachtwoord-3' });
+  assert.equal(wrong.status, 401);
+  const pw = await call(B, 'POST', 'account/password', { current: 'ander-wachtwoord-2', password: 'nieuw-wachtwoord-3' });
+  assert.equal(pw.status, 200, JSON.stringify(pw.data));
+  B = await login('bram@example.com', 'nieuw-wachtwoord-3');
+  const exp = await call(B, 'GET', 'account/export');
+  assert.equal(exp.status, 200);
+  assert.equal(exp.data.account.email, 'bram@example.com');
+  assert.ok(exp.data.bestellingen.length >= 1);
+  assert.ok(!JSON.stringify(exp.data).includes('anna@example.com'));
+  const del = await call(B, 'DELETE', 'account', { password: 'nieuw-wachtwoord-3' });
+  assert.equal(del.status, 200, JSON.stringify(del.data));
+  assert.equal((await one(`select count(*)::int n from auth.users where email = 'bram@example.com'`)).n, 0);
+  const c = await one(`select name, email, user_id, marketing_consent from customers where email like 'verwijderd+%' order by updated_at desc limit 1`);
+  assert.equal(c.name, 'Verwijderd account');
+  assert.equal(c.user_id, null);
+  assert.equal(c.marketing_consent, false);
+  const relogin = await client().auth.signInWithPassword({ email: 'bram@example.com', password: 'nieuw-wachtwoord-3' });
+  assert.ok(relogin.error);
+});
+
+test('security: CORS allowlist, no stack traces, validation messages in Dutch', async () => {
+  const pre = await fetch(`${gw.BASE}/functions/v1/cart`, { method: 'OPTIONS', headers: { origin: 'https://evil.example', 'access-control-request-method': 'POST' } });
+  assert.equal(pre.headers.get('access-control-allow-origin'), null, 'unknown origin gets no CORS grant');
+  const pre2 = await fetch(`${gw.BASE}/functions/v1/cart`, { method: 'OPTIONS', headers: { origin: ORIGIN, 'access-control-request-method': 'POST' } });
+  assert.equal(pre2.headers.get('access-control-allow-origin'), ORIGIN);
+  const bad = await call(null, 'POST', 'cart/items', { productId: 'nope', qty: -1 });
+  assert.equal(bad.status, 400);
+  assert.ok(!/at |stack|\.ts/.test(JSON.stringify(bad.data)));
+  const badJson = await fetch(`${gw.BASE}/functions/v1/create-order`, { method: 'POST', headers: { 'content-type': 'application/json', origin: ORIGIN }, body: '{not json' });
+  assert.equal(badJson.status, 400);
+  assert.equal((await badJson.json()).error, 'Ongeldige invoer.');
+  const forged = await call({ sb: client(), token: gw.signJwt({ sub: crypto.randomUUID(), role: 'authenticated' }).replace(/.$/, 'x') }, 'GET', 'admin-management/dashboard');
+  assert.equal(forged.status, 401, 'tampered token rejected');
+});

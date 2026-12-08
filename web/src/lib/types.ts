@@ -30,7 +30,7 @@ export interface Config {
   hours: { days: DayHours[]; lastOrderMinutesBeforeClose: number };
   opening: { open: boolean; closesAt: string | null; nextOpen: { day: number; time: string } | null };
   delivery: { freeDeliveryFromCents: number; zones: { name: string; max_distance_m: number; fee_cents: number; min_order_cents: number; eta_minutes: number }[] };
-  loyalty: { enabled: boolean; welcomePoints: number; rewards: { id: string; name: string; points_cost: number; discount_cents: number }[] };
+  loyalty: { enabled: boolean; welcomePoints: number; awardOn?: 'paid' | 'delivered'; rewards: { id: string; name: string; points_cost: number; discount_cents: number }[] };
   homepage: { heroTitle: string; heroSubtitle: string; announcement: string };
   alcoholSalesEnabled: boolean;
   payments: { provider: 'mollie' | 'test' | null; methods: string[] };

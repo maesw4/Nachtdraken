@@ -1,10 +1,10 @@
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
 import { dateTime, euro, formatPostcode, time } from '../lib/format';
 import { useConfig, useMe, useTitle } from '../lib/store';
-import { ErrorBox, Icon, PageLoader } from '../components/ui';
+import { ErrorBox, Field, Icon, PageLoader, Spinner } from '../components/ui';
 
 const STEPS = [
   { s: 'new', l: 'Ontvangen' }, { s: 'preparing', l: 'Wordt klaargemaakt' }, { s: 'ready', l: 'Klaar' },
@@ -19,9 +19,13 @@ export default function OrderStatus() {
   const { me } = useMe();
   const { data: cfg } = useConfig();
   const qc = useQueryClient();
-  const { data: o, isLoading, error, refetch } = useQuery({
-    queryKey: ['order', number, token],
-    queryFn: () => api.get<any>(`/orders/${number}?${new URLSearchParams({ ...(token ? { t: token } : {}), ...(justPaid ? { betaald: '1' } : {}) })}`),
+  // Guests without the link from their e-mail can look up an order with the e-mail address used to order.
+  const [email, setEmail] = useState<string | null>(null);
+  const [emailInput, setEmailInput] = useState('');
+  const { data: o, isLoading, isFetching, error, refetch } = useQuery({
+    queryKey: ['order', number, token, email],
+    queryFn: () => api.get<any>(`/orders/${number}?${new URLSearchParams({ ...(token ? { t: token } : {}), ...(email ? { email } : {}), ...(justPaid ? { betaald: '1' } : {}) })}`),
+    retry: false,
     // Poll while the order is moving so status changes appear without reloading.
     refetchInterval: (q) => (q.state.data && ['delivered', 'cancelled', 'payment_failed'].includes(q.state.data.status) ? false : 15_000),
   });
@@ -29,7 +33,19 @@ export default function OrderStatus() {
   useEffect(() => { if (o?.paymentStatus === 'paid') { qc.invalidateQueries({ queryKey: ['cart'] }); qc.invalidateQueries({ queryKey: ['me'] }); } }, [o?.paymentStatus, qc]);
 
   if (isLoading) return <PageLoader />;
-  if (error || !o) return <div className="container-x py-10"><ErrorBox error={error} /><p className="text-center text-sm text-grijs">Gebruik de link uit je bevestigingsmail, of <Link to="/inloggen" className="underline">log in</Link>.</p></div>;
+  if (error || !o) return (
+    <div className="container-x py-10 max-w-md">
+      {email && <ErrorBox error={error} />}
+      <div className="card p-6">
+        <h1 className="text-2xl font-extrabold">Bestelling {number}</h1>
+        <p className="text-grijs mt-1 text-sm">Gebruik de link uit je bevestigingsmail, <Link to={`/inloggen?terug=${encodeURIComponent(`/bestelling/${number}`)}`} className="underline">log in</Link>, of vul het e-mailadres in waarmee je hebt besteld.</p>
+        <form className="mt-4 space-y-3" onSubmit={(e) => { e.preventDefault(); setEmail(emailInput.trim()); }}>
+          <Field label="E-mailadres" htmlFor="oe"><input id="oe" type="email" required className="input" autoComplete="email" value={emailInput} onChange={(e) => setEmailInput(e.target.value)} /></Field>
+          <button className="btn-primary w-full h-11" disabled={isFetching}>{isFetching ? <Spinner /> : 'Bestelling bekijken'}</button>
+        </form>
+      </div>
+    </div>
+  );
 
   const stepIdx = STEPS.findIndex((s) => s.s === o.status);
   const failed = o.status === 'payment_failed';
@@ -84,9 +100,11 @@ export default function OrderStatus() {
           <Link to={`/registreren?email=${encodeURIComponent(o.contactEmail)}`} className="btn-dark btn-sm">Account aanmaken</Link>
         </div>
       )}
-      {!o.isGuest && o.pointsToEarn > 0 && o.paymentStatus === 'paid' && o.status !== 'delivered' && cfg?.loyalty.enabled && (
+      {!o.isGuest && o.pointsToEarn > 0 && o.paymentStatus === 'paid' && cfg?.loyalty.enabled && (o.pointsAwarded ? (
+        <p className="mt-4 rounded-2xl bg-gloed-soft p-4 text-sm font-medium">🐉 Je hebt <strong>{o.pointsToEarn} punten</strong> verdiend met deze bestelling. Ze staan op je <Link to="/account/punten" className="underline">spaarsaldo</Link>.</p>
+      ) : o.status !== 'delivered' && (
         <p className="mt-4 rounded-2xl bg-gloed-soft p-4 text-sm font-medium">🐉 Je verdient <strong>{o.pointsToEarn} punten</strong> met deze bestelling. Ze worden bijgeschreven zodra hij is bezorgd.</p>
-      )}
+      ))}
 
       <div className="mt-6 grid gap-4 sm:grid-cols-2">
         <div className="card p-5">

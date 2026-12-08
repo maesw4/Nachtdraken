@@ -63,6 +63,7 @@ export function Register() {
   const qc = useQueryClient();
   const { data: cfg } = useConfig();
   const [f, setF] = useState({ name: '', email: sp.get('email') ?? '', password: '', phone: '', birthDate: '', marketing: false, acceptTerms: false });
+  const [confirm, setConfirm] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   async function submit(e: React.FormEvent) {
@@ -70,11 +71,18 @@ export function Register() {
     if (!f.acceptTerms) return setError('Ga akkoord met de voorwaarden en het privacybeleid.');
     setBusy(true);
     try {
-      await api.post('/auth/register', { ...f, birthDate: f.birthDate || null });
+      const r = await api.post<{ needsConfirmation: boolean }>('/auth/register', { ...f, birthDate: f.birthDate || null });
+      if (r.needsConfirmation) { setConfirm(f.email); setBusy(false); return; }
       await qc.invalidateQueries();
       nav(safeReturn(sp.get('terug')) ?? '/account?welkom=1', { replace: true });
     } catch (err) { setError((err as ApiError).message); setBusy(false); }
   }
+  if (confirm) return (
+    <AuthShell title="Bevestig je e-mailadres">
+      <p className="rounded-xl bg-groen-soft p-4">We hebben een bevestigingslink gestuurd naar <strong>{confirm}</strong>. Klik op de link in die e-mail om je account te activeren. Kijk ook in je spam.</p>
+      <p className="mt-5 text-sm text-center"><Link to="/inloggen" className="font-semibold text-vuur">Naar inloggen</Link></p>
+    </AuthShell>
+  );
   return (
     <AuthShell title="Account aanmaken" sub={cfg?.loyalty.enabled ? <>Spaar punten bij elke bestelling{cfg.loyalty.welcomePoints ? <> en krijg er direct <strong className="text-inkt">{cfg.loyalty.welcomePoints}</strong> cadeau</> : ''}.</> : 'Bestel sneller en bekijk je bestelgeschiedenis.'}>
       <form onSubmit={submit} className="space-y-4">
@@ -125,7 +133,7 @@ export function Reset() {
   const [error, setError] = useState<string | null>(null);
   return (
     <AuthShell title="Nieuw wachtwoord instellen">
-      <form className="space-y-4" onSubmit={async (e) => { e.preventDefault(); setBusy(true); setError(null); try { await api.post('/auth/reset', { token: sp.get('token'), password: pw }); toast.show('Je wachtwoord is gewijzigd. Log nu in.'); nav('/inloggen'); } catch (err) { setError((err as ApiError).message); setBusy(false); } }}>
+      <form className="space-y-4" onSubmit={async (e) => { e.preventDefault(); setBusy(true); setError(null); try { await api.post('/auth/reset', { tokenHash: sp.get('token_hash'), password: pw }); toast.show('Je wachtwoord is gewijzigd. Log nu in.'); nav('/inloggen'); } catch (err) { setError((err as ApiError).message); setBusy(false); } }}>
         <Field label="Nieuw wachtwoord" hint="Minimaal 8 tekens" htmlFor="pw"><input id="pw" type="password" className="input" autoComplete="new-password" minLength={8} required value={pw} onChange={(e) => setPw(e.target.value)} /></Field>
         {error && <p className="text-sm text-rood font-medium">{error}</p>}
         <button className="btn-primary w-full h-12" disabled={busy}>{busy ? <Spinner /> : 'Opslaan'}</button>
@@ -141,8 +149,8 @@ export function Verify() {
   const { me } = useMe();
   const [state, setState] = useState<{ ok: boolean; msg: string } | null>(null);
   useEffect(() => {
-    api.post<{ linkedGuestProfiles: number }>('/auth/verify', { token: sp.get('token') })
-      .then((r) => { setState({ ok: true, msg: r.linkedGuestProfiles ? 'Je e-mailadres is bevestigd. We hebben je eerdere gastbestellingen aan je account gekoppeld.' : 'Je e-mailadres is bevestigd.' }); qc.invalidateQueries(); })
+    api.post('/auth/verify', { tokenHash: sp.get('token_hash'), type: sp.get('type') })
+      .then(() => { setState({ ok: true, msg: 'Je e-mailadres is bevestigd. Bestellingen die je eerder als gast met dit adres plaatste, staan nu ook in je account.' }); qc.invalidateQueries(); })
       .catch((e) => setState({ ok: false, msg: (e as ApiError).message }));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   return (

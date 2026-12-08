@@ -1,5 +1,7 @@
 # 04 — Deployment and integrations
 
+> **LEGACY.** This document describes the old Node/Hono backend in `server/`. The live backend is Supabase: see `SUPABASE_SETUP.md` and `VERCEL_DEPLOYMENT.md`.
+
 ## Run locally
 
 ```bash

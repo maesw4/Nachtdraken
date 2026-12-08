@@ -68,12 +68,18 @@ export function Promotions({ isAdmin }: { isAdmin: boolean }) {
 export function Loyalty({ isAdmin }: { isAdmin: boolean }) {
   return (
     <div className="space-y-4">
-      <PageHead title="Spaarpunten" sub="Punten per product stel je in bij het product zelf. Punten worden pas toegekend als een bestelling is bezorgd." />
+      <PageHead title="Spaarpunten" sub="Punten per product stel je in bij het product zelf. Punten worden alleen toegekend voor betaalde bestellingen van klanten met een account." />
       <SettingsSection section="loyalty" title="Spaarprogramma" isAdmin={isAdmin}>
         {(v, set) => <>
           <Toggle checked={v.enabled} onChange={(x) => set({ enabled: x })} label="Spaarprogramma actief" />
           <Field label="Welkomstpunten bij nieuw account" htmlFor="lw"><input id="lw" type="number" min={0} className="input input-sm max-w-40" value={v.welcomePoints} onChange={(e) => set({ welcomePoints: Number(e.target.value) })} /></Field>
           <Toggle checked={v.rewardReminderEnabled} onChange={(x) => set({ rewardReminderEnabled: x })} label="E-mail sturen als een beloning beschikbaar is" />
+          <Field label="Punten bijschrijven" htmlFor="la">
+            <select id="la" className="input input-sm max-w-80" value={v.awardOn ?? 'paid'} onChange={(e) => set({ awardOn: e.target.value as 'paid' | 'delivered' })}>
+              <option value="paid">Zodra de betaling binnen is</option>
+              <option value="delivered">Zodra de bestelling is bezorgd</option>
+            </select>
+          </Field>
         </>}
       </SettingsSection>
       <CrudEditor resource="rewards" title="Beloningen" isAdmin={isAdmin} empty="Nog geen beloningen." rowTitle={(r) => r.name} fields={[
@@ -109,7 +115,7 @@ export function Emails({ isAdmin }: { isAdmin: boolean }) {
   return (
     <div>
       <PageHead title="E-mails" sub="Automatische e-mails, sjablonen en verzendlog" />
-      {provider === 'log' && <div className="mb-4 rounded-2xl bg-gloed-soft p-4 text-sm"><b>Geen e-mailprovider gekoppeld.</b> E-mails worden opgeslagen in het verzendlog maar niet echt verstuurd. Stel <code>RESEND_API_KEY</code> en <code>EMAIL_FROM</code> in op de server (zie docs/04-deployment.md).</div>}
+      {provider === 'log' && <div className="mb-4 rounded-2xl bg-gloed-soft p-4 text-sm"><b>Geen e-mailprovider gekoppeld.</b> E-mails worden opgeslagen in het verzendlog maar niet echt verstuurd. Stel <code>RESEND_API_KEY</code> en <code>EMAIL_FROM</code> als Edge Function-secret (zie SUPABASE_SETUP.md, stap 8).</div>}
       <div className="flex gap-2 mb-4 overflow-x-auto no-scrollbar">
         {([['templates', 'Sjablonen'], ['auto', 'Automatisering'], ['log', 'Verzendlog'], ['campaign', 'Campagne versturen']] as const).map(([k, l]) => <button key={k} className={`chip ${tab === k ? 'chip-active' : ''}`} onClick={() => setTab(k)}>{l}</button>)}
       </div>
@@ -154,7 +160,7 @@ function Automations({ isAdmin }: { isAdmin: boolean }) {
           <li><b>Bestelbevestiging</b> — direct na geslaagde betaling.</li>
           <li><b>Statusupdate</b> — bij de statussen die je in het sjabloon kiest (standaard: onderweg en geannuleerd).</li>
           <li><b>Bezorgd</b> — als de bestelling op bezorgd wordt gezet.</li>
-          <li><b>Punten verdiend / beloning beschikbaar</b> — na bezorging, alleen voor accounts.</li>
+          <li><b>Punten verdiend / beloning beschikbaar</b> — als de punten zijn bijgeschreven (na betaling of na bezorging, zie Spaarpunten), alleen voor accounts.</li>
           <li><b>Verlaten winkelmandje</b> — eenmalig per mandje, alleen bij toestemming en bekend e-mailadres.</li>
           <li><b>Welkom, verificatie, wachtwoord</b> — bij registratie en op aanvraag.</li>
         </ul>

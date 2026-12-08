@@ -26,7 +26,7 @@ export function LoyaltyPage() {
       <div className="grid gap-4 sm:grid-cols-3">
         {[
           { t: '1. Maak een account', d: `Gratis, in een minuut.${cfg?.loyalty.welcomePoints ? ` Je krijgt meteen ${cfg.loyalty.welcomePoints} welkomstpunten.` : ''}` },
-          { t: '2. Bestel en spaar', d: 'Bij elk product zie je hoeveel punten je verdient. Ze worden bijgeschreven zodra je bestelling is bezorgd.' },
+          { t: '2. Bestel en spaar', d: `Bij elk product zie je hoeveel punten je verdient. Ze worden bijgeschreven zodra ${cfg?.loyalty.awardOn === 'delivered' ? 'je bestelling is bezorgd' : 'je betaling binnen is'}.` },
           { t: '3. Wissel in', d: 'Kies bij het afrekenen een beloning. De korting gaat direct van je bestelling af.' },
         ].map((s) => <div key={s.t} className="card p-5"><h2 className="font-bold text-lg">{s.t}</h2><p className="text-grijs mt-1">{s.d}</p></div>)}
       </div>

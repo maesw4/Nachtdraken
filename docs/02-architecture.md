@@ -1,5 +1,7 @@
 # 02 — Architecture
 
+> **LEGACY.** This document describes the old Node/Hono backend in `server/`. The live backend is Supabase: see `BACKEND_ARCHITECTURE.md`.
+
 ## Overview
 
 ```

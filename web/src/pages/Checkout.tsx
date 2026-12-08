@@ -75,6 +75,8 @@ export default function Checkout() {
     return Object.keys(e).length === 0;
   };
 
+  // One key per checkout visit: a double submit or a retry after a dropped connection returns the same order.
+  const idempotencyKey = useMemo(() => crypto.randomUUID(), []);
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setServerError(null);
@@ -82,7 +84,7 @@ export default function Checkout() {
     setSubmitting(true);
     try {
       const res = await api.post<{ number: string; accessToken: string; checkoutUrl: string }>('/checkout', {
-        ...f, postcode: f.postcode, birthDate: ageNeeded ? f.birthDate : null, saveAddress: !!me && f.saveAddress,
+        ...f, postcode: f.postcode, birthDate: ageNeeded ? f.birthDate : null, saveAddress: !!me && f.saveAddress, idempotencyKey,
       });
       window.location.href = res.checkoutUrl;
     } catch (err) {

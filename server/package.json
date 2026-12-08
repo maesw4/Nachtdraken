@@ -23,6 +23,7 @@
   "devDependencies": {
     "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1",
+    "postgres": "^3.4.10",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
   }

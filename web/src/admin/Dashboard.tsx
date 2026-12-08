@@ -45,7 +45,7 @@ export default function Dashboard() {
           <strong>Nog niet live-klaar:</strong>{' '}
           {data.integrations.payments !== 'mollie' && <>betalingen draaien in <strong>testmodus</strong> (geen MOLLIE_API_KEY). </>}
           {data.integrations.email !== 'resend' && <>E-mails worden <strong>niet verzonden</strong> maar alleen gelogd (geen RESEND_API_KEY). </>}
-          Zie docs/04-deployment.md.
+          Zie SUPABASE_SETUP.md (stap 8).
         </div>
       )}
       <div className="grid gap-3 grid-cols-2 lg:grid-cols-4">

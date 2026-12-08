@@ -2,34 +2,44 @@
 
 Online night shop with delivery for the Netherlands: storefront, customer accounts with a loyalty programme, CRM, email automations, delivery-area checks, an admin panel (`/beheer`) and customer support. The whole UI is in Dutch.
 
-**Stack:** React 19 + TypeScript + Vite + Tailwind v4 · Node (Hono) API · PostgreSQL · Mollie · Resend · PDOK geocoding.
-
-## Quick start (development)
-
-```bash
-npm install
-npm run db:start                     # embedded PostgreSQL on :5433, keep this running
-npm -w server run migrate && npm -w server run seed
-npm -w server run create-admin -- you@example.com "a-long-password" "Your name"
-npm -w server run dev                # API  → http://localhost:8787
-npm -w web run dev                   # shop → http://localhost:5173  (admin: /beheer)
-```
-
-Without API keys, payments use a clearly labelled test page and emails are only logged in the admin panel. See `docs/04-deployment.md` to go live.
-
-## Tests
-
-```bash
-npm test                                          # unit + points-ledger tests (needs the dev DB)
-node server/test/e2e-api.mjs .dev-credentials     # full API scenario, 81 checks (needs a running API)
-```
+**Stack:** React 19 + TypeScript + Vite + Tailwind v4 (hosted on Vercel) · **Supabase** (Postgres + RLS, Auth, Storage, Edge Functions) · Mollie · Resend · PDOK geocoding.
 
 ## Documents
 
-- `docs/01-research.md` — market and competitor research, feature choices, design direction
-- `docs/02-architecture.md` — architecture, flows, security, data model
-- `docs/03-legal.md` — what the software enforces (alcohol, tobacco, GDPR, Omnibus) and the launch checklist
-- `docs/04-deployment.md` — environment variables, going live, extension points (courier tracking, Stripe)
+| File | What it covers |
+|---|---|
+| `BACKEND_ARCHITECTURE.md` | How the Supabase backend works: data model, RLS, loyalty ledger, Edge Functions, duplicate protection, e-mail |
+| `SUPABASE_SETUP.md` | 13 steps from an empty Supabase project to a working backend, including the first admin |
+| `VERCEL_DEPLOYMENT.md` | Deploying the website and exactly where each environment variable belongs |
+| `TESTING_REPORT.md` | What was tested and how, and what still has to be checked on the real project |
+| `docs/01-research.md` | Market and competitor research, feature choices, design direction |
+| `docs/03-legal.md` | What the software enforces (alcohol, tobacco, GDPR, Omnibus) and the launch checklist |
+
+## Repository layout
+
+```
+web/                      the website (React). Talks to Supabase only; see web/src/lib/api.ts
+supabase/schema.sql       all tables, triggers, RLS policies, read functions, Storage buckets
+supabase/seed.sql         starting catalogue, zones, rewards, FAQ, e-mail templates
+supabase/functions/       19 Edge Functions + _shared/ (Deno, Hono, zod, postgres.js)
+supabase/cron.sql         pg_cron jobs (e-mail queue, unpaid orders, daily, abandoned carts)
+supabase/templates/       Dutch Supabase Auth e-mails
+supabase/config.toml      Supabase CLI config (functions, local Auth settings)
+tests/                    end-to-end suite + local test harness (never deployed)
+server/                   LEGACY Node/Hono backend from before the move to Supabase; not deployed
+```
+
+## Develop and test locally
+
+```bash
+npm install
+npm run db:start            # local embedded PostgreSQL on :5433 (keep it running)
+npm run test:supabase       # 19 end-to-end tests: real schema, RLS and Edge Function code
+npm run typecheck:functions
+npm run harness:dev         # local stand-in for Supabase on :54399 (fresh DB + seed + test admin)
+```
+
+To work against the harness, put `VITE_SUPABASE_URL=http://localhost:54399` plus the harness's public key (printed by `npx tsx -e "import('./tests/harness/gateway.mts').then(m=>console.log(m.ANON_KEY))"`) in `web/.env.local`, then run `npm -w web run dev`. Against a real Supabase project, use that project's URL and publishable key. Without a Mollie key and with `ALLOW_TEST_PAYMENTS=true`, payments use a clearly labelled test page. Without a Resend key, e-mails are only logged, and the admin panel says so.
 
 ## Assumptions made
 
@@ -40,4 +50,4 @@ node server/test/e2e-api.mjs .dev-credentials     # full API scenario, 81 checks
 - **Product photos:** packshots from Open Food Facts / Open Beauty Facts / Open Products Facts (CC BY-SA 3.0). They are cut out, cropped and centred on a transparent 900×900 WebP so they work on both themes, and each one is credited on its product page and on `/beeldverantwoording`. For production, swap in official supplier packshots (see docs/03-legal.md).
 - **Theme:** dark by default; visitors can switch to light (saved in localStorage, synced to the account when logged in). The admin panel has its own independent toggle.
 - **Reviews and stats:** no fake reviews or numbers. Reviews come only from customers with an order, after moderation.
-- **Points:** earned only after delivery and only by account holders. Guests see what they would earn.
+- **Points:** earned only by account holders, once the payment is confirmed. The admin panel can switch this to "after delivery". Guests see what they would earn.

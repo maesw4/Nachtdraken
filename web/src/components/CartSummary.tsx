@@ -33,6 +33,8 @@ export function CodeAndReward({ data, compact = false }: { data: CartResponse; c
     catch (e) { toast.show((e as ApiError).message, 'error'); }
     finally { setBusy(false); }
   };
+  const applyCode = () => { if (code.trim()) apply(() => api.put('/cart/code', { code: code.trim() }), 'Kortingscode toegepast'); };
+
   const balance = me?.pointsBalance ?? 0;
   return (
     <div className={`space-y-4 ${compact ? '' : 'card p-5'}`}>
@@ -41,13 +43,15 @@ export function CodeAndReward({ data, compact = false }: { data: CartResponse; c
         {t.code ? (
           <div className="flex items-center justify-between rounded-xl bg-groen-soft px-4 py-3">
             <span className="text-sm"><strong>{t.code.code}</strong>{t.code.description ? ` — ${t.code.description}` : ''}</span>
-            <button className="text-sm font-semibold underline" onClick={() => apply(() => api.put('/cart/code', { code: null }), 'Kortingscode verwijderd')}>Verwijder</button>
+            <button type="button" className="text-sm font-semibold underline" onClick={() => apply(() => api.put('/cart/code', { code: null }), 'Kortingscode verwijderd')}>Verwijder</button>
           </div>
         ) : (
-          <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); if (code.trim()) apply(() => api.put('/cart/code', { code: code.trim() }), 'Kortingscode toegepast'); }}>
-            <input className="input input-sm h-11 uppercase" placeholder="Bijv. WELKOM10" value={code} onChange={(e) => setCode(e.target.value)} aria-label="Kortingscode" />
-            <button className="btn-dark h-11" disabled={busy || !code.trim()}>{busy ? <Spinner /> : 'Toepassen'}</button>
-          </form>
+          // Geen <form>: dit blok staat ook binnen het afrekenformulier (geneste forms zijn ongeldig).
+          <div className="flex gap-2">
+            <input className="input input-sm h-11 uppercase" placeholder="Bijv. WELKOM10" value={code} onChange={(e) => setCode(e.target.value)} aria-label="Kortingscode"
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); applyCode(); } }} />
+            <button type="button" className="btn-dark h-11" disabled={busy || !code.trim()} onClick={applyCode}>{busy ? <Spinner /> : 'Toepassen'}</button>
+          </div>
         )}
       </div>
       {cfg?.loyalty.enabled && (
@@ -63,7 +67,7 @@ export function CodeAndReward({ data, compact = false }: { data: CartResponse; c
                   const selected = t.reward?.id === r.id;
                   const can = balance >= r.points_cost;
                   return (
-                    <button key={r.id} disabled={busy || (!can && !selected)} onClick={() => apply(() => api.put('/cart/reward', { rewardId: selected ? null : r.id }), selected ? 'Beloning verwijderd' : 'Beloning toegepast')}
+                    <button type="button" key={r.id} disabled={busy || (!can && !selected)} onClick={() => apply(() => api.put('/cart/reward', { rewardId: selected ? null : r.id }), selected ? 'Beloning verwijderd' : 'Beloning toegepast')}
                       className={`flex items-center justify-between rounded-xl border px-4 py-3 text-left text-sm transition ${selected ? 'border-groen bg-groen-soft' : can ? 'border-lijn bg-kaart hover:border-inkt' : 'border-lijn bg-maan opacity-60'}`}>
                       <span><strong>{r.name}</strong> <span className="text-grijs">· {r.points_cost} punten</span></span>
                       {selected ? <Icon.Check size={18} className="text-groen" /> : !can ? <span className="text-xs">nog {r.points_cost - balance} nodig</span> : <span className="text-xs font-semibold">Gebruik</span>}

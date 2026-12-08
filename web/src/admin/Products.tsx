@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { euro } from '../lib/format';
 import { useDebounced } from '../lib/store';
-import { Field, Icon, Modal, PageLoader, ProductImage, Spinner } from '../components/ui';
+import { ErrorBox, Field, Icon, Modal, PageLoader, ProductImage, Spinner } from '../components/ui';
 import { ImageUpload, MoneyInput, PageHead, Toggle, fromLocalInput, toLocalInput, useAction } from './kit';
 
 export function Products({ isAdmin }: { isAdmin: boolean }) {
@@ -71,7 +71,7 @@ export function ProductEdit({ isAdmin }: { isAdmin: boolean }) {
   const nav = useNavigate();
   const cats = useQuery({ queryKey: ['admin', 'categories'], queryFn: () => api.get<{ categories: any[] }>('/admin/categories') });
   const all = useQuery({ queryKey: ['admin', 'products', '', '', ''], queryFn: () => api.get<{ products: any[] }>('/admin/products') });
-  const { data, isLoading } = useQuery({ queryKey: ['admin', 'product', id], queryFn: () => api.get<any>(`/admin/products/${id}`), enabled: !isNew });
+  const { data, isLoading, error, refetch } = useQuery({ queryKey: ['admin', 'product', id], queryFn: () => api.get<any>(`/admin/products/${id}`), enabled: !isNew, retry: false });
   const [f, setF] = useState(EMPTY);
   const [tags, setTags] = useState('');
   useEffect(() => {
@@ -86,6 +86,7 @@ export function ProductEdit({ isAdmin }: { isAdmin: boolean }) {
   const save = useAction(() => (isNew ? api.post('/admin/products', { ...f, tags: tags.split(',').map((t) => t.trim()).filter(Boolean) }) : api.put(`/admin/products/${id}`, { ...f, tags: tags.split(',').map((t) => t.trim()).filter(Boolean) })),
     { ok: 'Product opgeslagen', invalidate: inv, onSuccess: (r) => isNew && nav(`/beheer/producten/${r.id}`, { replace: true }) });
   const del = useAction(() => api.del(`/admin/products/${id}`), { ok: 'Product verwijderd', invalidate: inv, onSuccess: () => nav('/beheer/producten') });
+  if (!isNew && error) return <div className="space-y-4"><Link to="/beheer/producten" className="text-sm font-semibold underline">Terug naar producten</Link><ErrorBox error={error} retry={() => refetch()} /></div>;
   if (!isNew && (isLoading || !data)) return <PageLoader />;
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => setF((x) => ({ ...x, [k]: v }));
   const lowest = data?.lowestPrice30dCents;
