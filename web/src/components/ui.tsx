@@ -37,6 +37,9 @@ export const Icon = {
   Sun: mk(<><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></>),
   Moon: mk(<path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z" />),
   Sparkle: mk(<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6" />),
+  Home: mk(<><path d="M3 11 12 4l9 7" /><path d="M5 10v10h5v-6h4v6h5V10" /></>),
+  Tag: mk(<><path d="M3 12V4h8l10 10-8 8L3 12z" /><circle cx="7.5" cy="8.5" r="1.5" /></>),
+  Grid: mk(<><rect x="4" y="4" width="7" height="7" rx="2" /><rect x="13" y="4" width="7" height="7" rx="2" /><rect x="4" y="13" width="7" height="7" rx="2" /><rect x="13" y="13" width="7" height="7" rx="2" /></>),
 };
 
 /** Square product photo tile (Flink-style): cut-out packshot centred on a neutral, theme-aware backdrop. */
@@ -126,8 +129,8 @@ export function SectionTitle({ title, to, sub }: { title: string; to?: string; s
   return (
     <div className="flex items-end justify-between gap-4 mb-4">
       <div>
-        <h2 className="text-2xl sm:text-[28px] font-extrabold leading-tight">{title}</h2>
-        {sub && <p className="text-grijs mt-0.5">{sub}</p>}
+        <h2 className="text-[22px] sm:text-[28px] font-extrabold leading-tight">{title}</h2>
+        {sub && <p className="text-grijs text-[14px] sm:text-base mt-0.5">{sub}</p>}
       </div>
       {to && <Link to={to} className="text-sm font-semibold text-vuur hover:underline shrink-0 inline-flex items-center">Bekijk alles <Icon.Chevron size={16} /></Link>}
     </div>

@@ -12,6 +12,7 @@ import { CustomerDetail, Customers } from './Customers';
 import { Emails, Loyalty, Promotions } from './Marketing';
 import { DeliverySettings, SiteContent, StoreSettings, Staff } from './Settings';
 import { Support, SupportDetail } from './Support';
+import HomepageAdmin from './Homepage';
 
 export default function Admin() {
   const { me, loading } = useMe();
@@ -44,6 +45,7 @@ export default function Admin() {
     { to: '/beheer/spaarpunten', l: 'Spaarpunten', i: <Icon.Star size={18} /> },
     { to: '/beheer/emails', l: 'E-mails', i: <Icon.Mail size={18} /> },
     { to: '/beheer/bezorging', l: 'Bezorging', i: <Icon.Pin size={18} /> },
+    { to: '/beheer/homepage', l: 'Homepage', i: <Icon.Sparkle size={18} /> },
     { to: '/beheer/website', l: 'Website-inhoud', i: <Icon.Edit size={18} /> },
     { to: '/beheer/instellingen', l: 'Instellingen', i: <Icon.Shield size={18} /> },
     ...(isAdmin ? [{ to: '/beheer/medewerkers', l: 'Medewerkers & log', i: <Icon.User size={18} /> }] : []),
@@ -86,6 +88,7 @@ export default function Admin() {
             <Route path="spaarpunten" element={<Loyalty isAdmin={isAdmin} />} />
             <Route path="emails" element={<Emails isAdmin={isAdmin} />} />
             <Route path="bezorging" element={<DeliverySettings isAdmin={isAdmin} />} />
+            <Route path="homepage" element={<HomepageAdmin isAdmin={isAdmin} />} />
             <Route path="website" element={<SiteContent isAdmin={isAdmin} />} />
             <Route path="instellingen" element={<StoreSettings isAdmin={isAdmin} />} />
             {isAdmin && <Route path="medewerkers" element={<Staff me={me} />} />}

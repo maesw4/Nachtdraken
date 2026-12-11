@@ -9,6 +9,8 @@ import { SiteLayout } from './components/Layout';
 import { PageLoader } from './components/ui';
 import Home from './pages/Home';
 import Shop from './pages/Shop';
+import Collection from './pages/Collection';
+import SearchPage from './pages/Search';
 import ProductPage from './pages/ProductPage';
 import Cart from './pages/Cart';
 import Checkout from './pages/Checkout';
@@ -40,6 +42,8 @@ createRoot(document.getElementById('root')!).render(
                 <Route path="winkel" element={<Shop />} />
                 <Route path="winkel/:category" element={<Shop />} />
                 <Route path="aanbiedingen" element={<Shop dealsOnly />} />
+                <Route path="collectie/:slug" element={<Collection />} />
+                <Route path="zoeken" element={<SearchPage />} />
                 <Route path="product/:slug" element={<ProductPage />} />
                 <Route path="mandje" element={<Cart />} />
                 <Route path="afrekenen" element={<Checkout />} />

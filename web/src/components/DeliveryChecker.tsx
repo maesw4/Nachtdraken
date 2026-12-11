@@ -6,7 +6,7 @@ import { useLocation2 } from '../lib/store';
 import type { Coverage } from '../lib/types';
 import { Icon, Spinner } from './ui';
 
-export function DeliveryChecker({ dark = false, onResult }: { dark?: boolean; onResult?: (c: Coverage) => void }) {
+export function DeliveryChecker({ dark = false, onResult, buttonLabel = 'Check bezorging', stacked = false }: { dark?: boolean; onResult?: (c: Coverage) => void; buttonLabel?: string; stacked?: boolean }) {
   const { loc, setLoc } = useLocation2();
   const [postcode, setPostcode] = useState('');
   const [houseNumber, setHouseNumber] = useState('');
@@ -74,7 +74,7 @@ export function DeliveryChecker({ dark = false, onResult }: { dark?: boolean; on
 
   return (
     <form onSubmit={check} className={`rounded-2xl p-2 ${dark ? 'bg-kaart' : 'bg-kaart border border-lijn'} shadow-[var(--shadow-card)]`}>
-      <div className="flex flex-col sm:flex-row gap-2">
+      <div className={`flex flex-col gap-2 ${stacked ? '' : 'sm:flex-row'}`}>
         <div className="flex flex-1 gap-2">
           <label className="flex flex-1 items-center gap-2 rounded-xl bg-maan px-3">
             <Icon.Pin className="text-grijs shrink-0" size={18} />
@@ -88,7 +88,7 @@ export function DeliveryChecker({ dark = false, onResult }: { dark?: boolean; on
               onChange={(e) => setHouseNumber(e.target.value.replace(/\D/g, ''))} inputMode="numeric" />
           </label>
         </div>
-        <button className="btn-primary h-12" disabled={!!busy}>{busy === 'pc' ? <Spinner /> : 'Check bezorging'}</button>
+        <button className="btn-primary h-12" disabled={!!busy}>{busy === 'pc' ? <Spinner /> : buttonLabel}</button>
       </div>
       <div className="flex items-center justify-between gap-3 px-2 pt-2 pb-1">
         <button type="button" onClick={useMyLocation} className="inline-flex items-center gap-1.5 text-sm font-semibold text-inkt hover:text-vuur" disabled={!!busy}>

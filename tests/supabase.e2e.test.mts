@@ -463,6 +463,50 @@ test('admin: dashboard, catalogue CRUD, settings, audit log', async () => {
 });
 
 // ═════════════ 5. Storage ═════════════
+test('homepage: banners, sections and collections come from the database and are managed in the admin', async () => {
+  const home = (await client().rpc('get_home')).data;
+  assert.ok(home.banners.some((b: any) => b.products.length >= 3 && b.cta_href.startsWith('/')), 'campaign banners carry product photos');
+  assert.ok(home.sections.some((s: any) => s.kind === 'popular' && s.products.length > 0));
+  assert.ok(home.sections.some((s: any) => s.kind === 'occasions'));
+  assert.ok(home.sections.every((s: any) => s.kind === 'occasions' || s.products.length > 0), 'empty rails are left out');
+  assert.ok(home.sections.flatMap((s: any) => s.products).every((p: any) => p.available), 'rails only show products that can be ordered');
+  assert.equal(home.sections.find((s: any) => s.kind === 'again'), undefined, 'guests get no "ordered again" rail');
+  const film = (await client().rpc('get_collection', { p_slug: 'filmavond' })).data;
+  assert.equal(film.slug, 'filmavond');
+  assert.ok(film.products.length >= 5 && film.images.length === 4);
+  assert.equal((await client().rpc('get_collection', { p_slug: 'bestaat-niet' })).data, null);
+  // Visitors cannot write the new tables, and see only active rows.
+  const w = await client().from('collections').insert({ slug: 'hack', title: 'x' });
+  assert.ok(w.error, 'anon insert refused');
+  const merch = await client().rpc('merch_products', { p_kind: 'deals', p_slugs: [], p_ids: [], p_max: 5 });
+  assert.ok(merch.error, 'internal helper is not callable');
+
+  const admin = await adminActor();
+  const prods = (await call(admin, 'GET', 'admin-management/products')).data.products;
+  const ids = prods.filter((p: any) => !p.isBundle && p.available).slice(0, 3).map((p: any) => p.id);
+  const k = await call(admin, 'POST', 'admin-management/collections', { slug: 'testavond', title: 'Testavond', subtitle: 'Alles voor de test', color: '#C9D8FF', productIds: ids });
+  assert.equal(k.status, 201, JSON.stringify(k.data));
+  assert.deepEqual(k.data.product_ids, ids, 'product order is kept');
+  assert.equal((await call(admin, 'POST', 'admin-management/collections', { slug: 'testavond', title: 'Dubbel' })).status, 409);
+  assert.equal((await call(admin, 'POST', 'admin-management/collections', { slug: 'Geen Slug!', title: 'Fout' })).status, 400);
+  const sec = await call(admin, 'POST', 'admin-management/home-sections', { title: 'Testrij', kind: 'collection', collectionId: k.data.id, sort: -1 });
+  assert.equal(sec.status, 201, JSON.stringify(sec.data));
+  assert.equal((await call(admin, 'POST', 'admin-management/home-sections', { title: 'Leeg', kind: 'categories', categorySlugs: [] })).status, 400);
+  const first = (await client().rpc('get_home')).data.sections[0];
+  assert.equal(first.title, 'Testrij', 'new section shows up immediately, in the chosen position');
+  assert.equal(first.link, '/collectie/testavond');
+  assert.deepEqual(first.products.map((p: any) => p.id), ids);
+  const banner = (await call(admin, 'GET', 'admin-management/banners')).data.items[0];
+  const upd = await call(admin, 'PUT', `admin-management/banners/${banner.id}`, { title: 'Nieuwe kop', ctaHref: '/collectie/testavond', theme: 'bes', productIds: ids, active: true, sort: banner.sort });
+  assert.equal(upd.status, 200, JSON.stringify(upd.data));
+  assert.ok((await client().rpc('get_home')).data.banners.some((b: any) => b.title === 'Nieuwe kop' && b.theme === 'bes' && b.products.length === 3));
+  await call(admin, 'PUT', `admin-management/collections/${k.data.id}`, { slug: 'testavond', title: 'Testavond', productIds: ids, active: false });
+  assert.equal((await client().rpc('get_collection', { p_slug: 'testavond' })).data, null, 'inactive collection is hidden');
+  assert.equal((await client().rpc('get_home')).data.sections[0].title === 'Testrij', false, 'its section disappears too');
+  assert.equal((await call(admin, 'DELETE', `admin-management/home-sections/${sec.data.id}`)).status, 200);
+  assert.equal((await call(admin, 'DELETE', `admin-management/collections/${k.data.id}`)).status, 200);
+});
+
 test('storage: staff upload → public URL → product image; customers and wrong types are refused', async () => {
   const admin = await adminActor();
   const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360f8cfc0f01f0005fe02fea7d6a5e90000000049454e44ae426082', 'hex');

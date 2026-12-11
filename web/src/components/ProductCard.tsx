@@ -49,34 +49,32 @@ export function Price({ p, large = false }: { p: Product; large?: boolean }) {
   return (
     <div className="leading-tight">
       <div className="flex items-baseline gap-1.5 flex-wrap">
-        <span className={`font-extrabold tabular-nums ${large ? 'text-3xl' : 'text-[17px]'} ${p.promo ? 'text-vuur' : ''}`}>{euro(p.effectivePriceCents)}</span>
+        <span className={`font-extrabold tabular-nums ${large ? 'text-3xl' : 'text-[17px]'} ${p.promo ? (large ? 'text-vuur' : 'rounded-md bg-gloed px-1.5 py-0.5 text-[#12122b]') : ''}`}>{euro(p.effectivePriceCents)}</span>
         {p.promo && <span className={`text-grijs line-through tabular-nums ${large ? 'text-lg' : 'text-xs'}`}>{euro(p.priceCents)}</span>}
       </div>
-      {p.depositCents > 0 && <div className="text-[11px] text-grijs">+ {euro(p.depositCents)} statiegeld</div>}
+      {p.depositCents > 0 && <div className="text-[11px] text-grijs mt-0.5">+ {euro(p.depositCents)} statiegeld</div>}
     </div>
   );
 }
 
 export function ProductCard({ p }: { p: Product }) {
   return (
-    <Link to={`/product/${p.slug}`} className="group card relative flex flex-col overflow-hidden p-2.5 hover:shadow-[var(--shadow-pop)] transition">
+    <Link to={`/product/${p.slug}`} className="group relative flex flex-col rounded-[20px] transition">
       <div className="relative">
-        <ProductImage src={p.imageUrl} className="rounded-[14px]" imgClassName={`group-hover:scale-[1.05] ${!p.available ? 'opacity-50 grayscale' : ''}`} />
+        <ProductImage src={p.imageUrl} alt={p.name} className="rounded-[20px]" imgClassName={`group-hover:scale-[1.05] ${!p.available ? 'opacity-50 grayscale' : ''}`} />
         <div className="absolute left-2 top-2 flex flex-col items-start gap-1">
           {p.promo && <span className="badge bg-vuur text-white">−{p.discountPercent}%</span>}
           {p.isNew && <span className="badge bg-nacht text-white">Nieuw</span>}
           {p.ageRestricted && <span className="badge bg-kaart text-inkt border border-lijn">18+</span>}
         </div>
         {p.points > 0 && <span className="absolute right-2 top-2 badge bg-gloed text-nacht">+{p.points} pt</span>}
+        <div className="absolute bottom-2 right-2"><QtyControl product={p} /></div>
       </div>
-      <div className="flex flex-1 flex-col px-1 pt-2.5">
-        <h3 className="text-[14px] font-semibold leading-snug line-clamp-2">{p.name}</h3>
+      <div className="flex flex-1 flex-col px-1 pt-2">
+        <Price p={p} />
+        <h3 className="mt-1 text-[14px] font-medium leading-snug line-clamp-2">{p.name}</h3>
         <p className="text-xs text-grijs mt-0.5">{p.unitLabel}{p.unitPriceLabel ? ` · ${p.unitPriceLabel}` : ''}</p>
         {p.lowStock && <p className="text-xs font-semibold text-vuur mt-0.5">Nog {p.lowStock} op voorraad</p>}
-        <div className="mt-auto flex items-end justify-between gap-2 pt-2">
-          <Price p={p} />
-          <QtyControl product={p} />
-        </div>
       </div>
     </Link>
   );
@@ -88,9 +86,9 @@ export function ProductGrid({ products }: { products: Product[] }) {
 
 export function ProductRail({ products }: { products: Product[] }) {
   return (
-    <div className="-mx-4 sm:-mx-6 overflow-x-auto no-scrollbar snap-x">
+    <div className="-mx-4 sm:-mx-6 overflow-x-auto no-scrollbar snap-x scroll-px-4 sm:scroll-px-6">
       <div className="flex gap-3 px-4 sm:px-6 pb-2">
-        {products.map((p) => <div key={p.id} className="w-[46%] min-w-[46%] sm:w-[220px] sm:min-w-[220px] snap-start"><ProductCard p={p} /></div>)}
+        {products.map((p) => <div key={p.id} className="w-[40%] min-w-[40%] sm:w-[200px] sm:min-w-[200px] snap-start"><ProductCard p={p} /></div>)}
       </div>
     </div>
   );

@@ -215,6 +215,11 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
       if (!r) throw new ApiError(404, 'Dit product bestaat niet (meer).');
       return r;
     }
+    if (seg[0] === 'collections' && seg.length === 2) {
+      const r = await rpc<any>('get_collection', { p_slug: decodeURIComponent(seg[1]!) });
+      if (!r) throw new ApiError(404, 'Deze collectie bestaat niet (meer).');
+      return r;
+    }
     if (p === '/search/suggest') return rpc('search_suggest', { p_q: sp.get('q') ?? '' });
     if (p === '/image-credits') return { credits: await rpc('get_image_credits') } as T;
     // Signed-in customer's own data (RLS: only their own rows)

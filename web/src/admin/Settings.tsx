@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
 import { api } from '../lib/api';
 import { DAYS, dateTime, euro } from '../lib/format';
 import type { Me } from '../lib/types';
@@ -76,50 +77,21 @@ export function DeliverySettings({ isAdmin }: { isAdmin: boolean }) {
 
 // ───────── Website content ─────────
 export function SiteContent({ isAdmin }: { isAdmin: boolean }) {
-  const prods = useQuery({ queryKey: ['admin', 'products', '', '', ''], queryFn: () => api.get<{ products: any[] }>('/admin/products') });
-  const [pick, setPick] = useState(false);
   return (
     <div className="space-y-4">
-      <PageHead title="Website-inhoud" sub="Homepage, banners, veelgestelde vragen en reviews" actions={<a href="/" target="_blank" className="btn-ghost">Bekijk homepage</a>} />
+      <PageHead title="Website-inhoud" sub="Kop en tekst van de homepage, mededeling, veelgestelde vragen en reviews" actions={<a href="/" target="_blank" className="btn-ghost">Bekijk homepage</a>} />
       <SettingsSection section="homepage" title="Homepage" isAdmin={isAdmin}>
         {(v, set) => <>
           <Field label="Mededeling bovenaan (optioneel)" hint="Bijv. ‘Vannacht extra lang open!’" htmlFor="ha"><input id="ha" className="input input-sm" value={v.announcement} onChange={(e) => set({ announcement: e.target.value })} /></Field>
-          <Field label="Titel" htmlFor="ht"><input id="ht" className="input input-sm" value={v.heroTitle} onChange={(e) => set({ heroTitle: e.target.value })} /></Field>
-          <Field label="Ondertitel" htmlFor="hs"><textarea id="hs" className="input" rows={2} value={v.heroSubtitle} onChange={(e) => set({ heroSubtitle: e.target.value })} /></Field>
-          <div className="flex flex-wrap gap-5">
-            <Toggle checked={v.showDeals} onChange={(x) => set({ showDeals: x })} label="Aanbiedingen" />
-            <Toggle checked={v.showBundles} onChange={(x) => set({ showBundles: x })} label="Pakketten" />
-            <Toggle checked={v.showNew} onChange={(x) => set({ showNew: x })} label="Nieuw" />
-            <Toggle checked={v.showReviews} onChange={(x) => set({ showReviews: x })} label="Reviews" />
-          </div>
-          <Field label="Bestsellers / uitgelicht" hint="Leeg = automatisch op basis van verkoop en het label ‘Uitgelicht’.">
-            <div className="flex flex-wrap gap-1.5">
-              {v.featuredProductIds.map((id: string) => <span key={id} className="chip">{prods.data?.products.find((p) => p.id === id)?.name ?? '…'} <button type="button" aria-label="Verwijderen" onClick={() => set({ featuredProductIds: v.featuredProductIds.filter((x: string) => x !== id) })}>×</button></span>)}
-              <button type="button" className="chip" onClick={() => setPick(true)}>+ Kiezen</button>
-            </div>
-            <Modal open={pick} onClose={() => setPick(false)} title="Uitgelichte producten">
-              <div className="max-h-[60vh] overflow-y-auto space-y-1">
-                {prods.data?.products.map((p) => (
-                  <label key={p.id} className="flex items-center gap-2 text-sm py-1"><input type="checkbox" checked={v.featuredProductIds.includes(p.id)} onChange={(e) => set({ featuredProductIds: e.target.checked ? [...v.featuredProductIds, p.id].slice(0, 24) : v.featuredProductIds.filter((x: string) => x !== p.id) })} />{p.name}</label>
-                ))}
-              </div>
-              <button type="button" className="btn-dark w-full mt-3" onClick={() => setPick(false)}>Klaar (vergeet niet op te slaan)</button>
-            </Modal>
-          </Field>
+          <Field label="Kop op de homepage" htmlFor="ht"><input id="ht" className="input input-sm" value={v.heroTitle} onChange={(e) => set({ heroTitle: e.target.value })} /></Field>
+          <Field label="Tekst onder de kop" htmlFor="hs"><textarea id="hs" className="input" rows={2} value={v.heroSubtitle} onChange={(e) => set({ heroSubtitle: e.target.value })} /></Field>
+          <Toggle checked={v.showReviews} onChange={(x) => set({ showReviews: x })} label="Goedgekeurde reviews tonen" />
         </>}
       </SettingsSection>
-      <CrudEditor resource="banners" title="Banners" isAdmin={isAdmin} adminOnly={false} empty="Nog geen banners." rowTitle={(r) => r.title} fields={[
-        { key: 'title', db: 'title', label: 'Titel', type: 'text', required: true },
-        { key: 'subtitle', db: 'subtitle', label: 'Tekst', type: 'textarea', inTable: false },
-        { key: 'ctaLabel', db: 'cta_label', label: 'Knoptekst', type: 'text', inTable: false },
-        { key: 'ctaHref', db: 'cta_href', label: 'Knoplink', type: 'text', default: '/winkel', hint: 'Bijv. /aanbiedingen of /winkel?categorie=snacks' },
-        { key: 'imageUrl', db: 'image_url', label: 'Afbeelding', type: 'image' },
-        { key: 'theme', db: 'theme', label: 'Kleur', type: 'select', default: 'nacht', options: [{ v: 'nacht', l: 'Nacht (donker)' }, { v: 'vuur', l: 'Vuur (oranje)' }, { v: 'gloed', l: 'Gloed (geel)' }, { v: 'maan', l: 'Maan (licht)' }] },
-        { key: 'startsAt', db: 'starts_at', label: 'Vanaf', type: 'datetime', inTable: false },
-        { key: 'endsAt', db: 'ends_at', label: 'Tot', type: 'datetime' },
-        { key: 'sort', db: 'sort', label: 'Volgorde', type: 'number' },
-        { key: 'active', db: 'active', label: 'Actief', type: 'bool', default: true },
-      ]} />
+      <section className="card p-5 flex flex-wrap items-center justify-between gap-3">
+        <div><h2 className="text-lg font-bold">Banners, productrijen en collecties</h2><p className="text-sm text-grijs">Die beheer je op de pagina Homepage.</p></div>
+        <Link to="/beheer/homepage" className="btn-dark btn-sm">Naar Homepage</Link>
+      </section>
       <CrudEditor resource="faqs" title="Veelgestelde vragen" isAdmin={isAdmin} adminOnly={false} empty="Nog geen vragen." rowTitle={(r) => r.question} fields={[
         { key: 'question', db: 'question', label: 'Vraag', type: 'text', required: true },
         { key: 'answer', db: 'answer', label: 'Antwoord', type: 'textarea', required: true },

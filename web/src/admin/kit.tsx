@@ -148,9 +148,62 @@ export function Stat({ label, value, sub, accent = false }: { label: string; val
 
 // ───────── Generic CRUD editor for simple resources ─────────
 export type FieldDef = {
-  key: string; label: string; type: 'text' | 'textarea' | 'number' | 'money' | 'select' | 'bool' | 'datetime' | 'image';
+  key: string; label: string; type: 'text' | 'textarea' | 'number' | 'money' | 'select' | 'bool' | 'datetime' | 'image' | 'products' | 'multi' | 'color';
   options?: { v: string; l: string }[]; hint?: string; col?: (row: any) => ReactNode; inTable?: boolean; default?: any; db: string; required?: boolean;
+  /** products: the most products that can be picked. */ max?: number;
+  /** Only show this field while the form matches. */ showIf?: (form: any) => boolean;
 };
+
+type PickProduct = { id: string; name: string; imageUrl: string | null; categoryName?: string; available: boolean };
+
+/** Choose products in a fixed order: the order here is the order on the website. */
+export function ProductPicker({ value, onChange, max = 40 }: { value: string[]; onChange: (ids: string[]) => void; max?: number }) {
+  const { data } = useQuery({ queryKey: ['admin', 'products', '', '', ''], queryFn: () => api.get<{ products: PickProduct[] }>('/admin/products') });
+  const [open, setOpen] = useState(false);
+  const [term, setTerm] = useState('');
+  const byId = new Map((data?.products ?? []).map((p) => [p.id, p]));
+  const move = (i: number, d: number) => { const a = [...value]; const j = i + d; if (j < 0 || j >= a.length) return; [a[i], a[j]] = [a[j]!, a[i]!]; onChange(a); };
+  const list = (data?.products ?? []).filter((p) => !term || p.name.toLowerCase().includes(term.toLowerCase()));
+  return (
+    <div>
+      {value.length > 0 && (
+        <ol className="mb-2 space-y-1">
+          {value.map((id, i) => {
+            const p = byId.get(id);
+            return (
+              <li key={id} className="flex items-center gap-2 rounded-xl bg-maan px-2 py-1.5 text-sm">
+                <span className="w-5 text-right text-xs text-grijs tabular-nums">{i + 1}</span>
+                <ProductImage src={p?.imageUrl} className="size-8 shrink-0 rounded-lg" />
+                <span className="flex-1 min-w-0 truncate">{p?.name ?? 'Onbekend product'}{p && !p.available ? <span className="text-grijs"> · niet beschikbaar</span> : null}</span>
+                <button type="button" className="grid size-7 place-items-center rounded-full hover:bg-tegel disabled:opacity-30" disabled={i === 0} aria-label="Omhoog" onClick={() => move(i, -1)}><Icon.ChevronDown size={14} className="rotate-180" /></button>
+                <button type="button" className="grid size-7 place-items-center rounded-full hover:bg-tegel disabled:opacity-30" disabled={i === value.length - 1} aria-label="Omlaag" onClick={() => move(i, 1)}><Icon.ChevronDown size={14} /></button>
+                <button type="button" className="grid size-7 place-items-center rounded-full text-rood hover:bg-rood-soft" aria-label="Weghalen" onClick={() => onChange(value.filter((x) => x !== id))}><Icon.X size={14} /></button>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+      <button type="button" className="btn-ghost btn-sm" onClick={() => setOpen(true)}><Icon.Plus size={14} /> Producten kiezen ({value.length}/{max})</button>
+      <Modal open={open} onClose={() => setOpen(false)} title="Producten kiezen">
+        <input className="input input-sm mb-2" placeholder="Zoek een product…" value={term} onChange={(e) => setTerm(e.target.value)} autoFocus />
+        <div className="max-h-[55vh] overflow-y-auto space-y-0.5">
+          {list.map((p) => {
+            const on = value.includes(p.id);
+            return (
+              <label key={p.id} className="flex items-center gap-2 rounded-lg px-1 py-1 text-sm hover:bg-maan">
+                <input type="checkbox" checked={on} disabled={!on && value.length >= max} onChange={(e) => onChange(e.target.checked ? [...value, p.id] : value.filter((x) => x !== p.id))} />
+                <ProductImage src={p.imageUrl} className="size-8 shrink-0 rounded-lg" />
+                <span className="flex-1 min-w-0 truncate">{p.name}</span>
+                {p.categoryName && <span className="text-xs text-grijs">{p.categoryName}</span>}
+              </label>
+            );
+          })}
+        </div>
+        <button type="button" className="btn-dark w-full mt-3" onClick={() => setOpen(false)}>Klaar</button>
+      </Modal>
+    </div>
+  );
+}
 
 export function CrudEditor({ resource, title, fields, rowTitle, empty, adminOnly = true, isAdmin = true, idKey = 'id' }: {
   resource: string; title: string; fields: FieldDef[]; rowTitle: (r: any) => string; empty: string; adminOnly?: boolean; isAdmin?: boolean; idKey?: string;
@@ -161,7 +214,17 @@ export function CrudEditor({ resource, title, fields, rowTitle, empty, adminOnly
   const save = useAction((v: any) => (edit?.[idKey] && !edit.__new ? api.put(`/admin/${resource}/${edit[idKey]}`, v) : api.post(`/admin/${resource}`, v)),
     { ok: 'Opgeslagen', invalidate: [['admin', resource], ['config'], ['home']], onSuccess: () => setEdit(null) });
   const del = useAction((id: string) => api.del(`/admin/${resource}/${id}`), { ok: 'Verwijderd', invalidate: [['admin', resource], ['config'], ['home']] });
-  const toForm = (row: any | null) => Object.fromEntries(fields.map((f) => [f.key, row ? row[f.db] : f.default ?? (f.type === 'bool' ? false : f.type === 'number' || f.type === 'money' ? 0 : f.type === 'datetime' || f.type === 'image' ? null : '')]));
+  const toForm = (row: any | null) => Object.fromEntries(fields.map((f) => [f.key, row ? row[f.db] : f.default ?? (f.type === 'bool' ? false : f.type === 'number' || f.type === 'money' ? 0 : f.type === 'datetime' || f.type === 'image' ? null : f.type === 'products' || f.type === 'multi' ? [] : '')]));
+  // Move a row up or down: renumbers the list (10, 20, 30…) and saves the rows whose position changed.
+  const sortField = fields.find((f) => f.key === 'sort');
+  const reorder = useAction(async ({ from, to }: { from: number; to: number }) => {
+    const rows = [...(data?.items ?? [])];
+    const [r] = rows.splice(from, 1); rows.splice(to, 0, r);
+    for (const [i, row] of rows.entries()) {
+      if (row[sortField!.db] === (i + 1) * 10) continue;
+      await api.put(`/admin/${resource}/${row[idKey]}`, { ...toForm(row), sort: (i + 1) * 10 });
+    }
+  }, { ok: 'Volgorde opgeslagen', invalidate: [['admin', resource], ['home']] });
   const [form, setForm] = useState<any>({});
   const open = (row: any | null) => { setEdit(row ?? { __new: true }); setForm(toForm(row)); };
   const tableFields = fields.filter((f) => f.inTable !== false);
@@ -182,10 +245,17 @@ export function CrudEditor({ resource, title, fields, rowTitle, empty, adminOnly
                   {tableFields.map((f) => (
                     <td key={f.key} className="px-5 py-3 align-top">
                       {f.col ? f.col(r) : f.type === 'bool' ? (r[f.db] ? '✓' : '—') : f.type === 'money' ? euro(r[f.db]) : f.type === 'datetime' ? (r[f.db] ? dateTime(r[f.db]) : '—')
+                        : f.type === 'products' ? `${(r[f.db] ?? []).length} producten`
+                        : f.type === 'multi' ? (r[f.db] ?? []).map((v: string) => f.options?.find((o) => o.v === v)?.l ?? v).join(', ') || '—'
+                        : f.type === 'color' ? <span className="inline-block size-6 rounded-md border border-lijn align-middle" style={{ background: r[f.db] }} />
                         : f.type === 'select' ? f.options?.find((o) => o.v === r[f.db])?.l ?? r[f.db] : f.type === 'image' ? (r[f.db] ? <img src={r[f.db]} className="size-10 rounded object-cover" alt="" /> : '—') : <span className="line-clamp-2">{String(r[f.db] ?? '')}</span>}
                     </td>
                   ))}
                   <td className="px-5 py-3 text-right whitespace-nowrap">
+                    {canEdit && sortField && <>
+                      <button className="inline-grid size-8 place-items-center rounded-full hover:bg-tegel disabled:opacity-30" aria-label="Eerder tonen" disabled={reorder.isPending || data.items.indexOf(r) === 0} onClick={() => reorder.mutate({ from: data.items.indexOf(r), to: data.items.indexOf(r) - 1 })}><Icon.ChevronDown size={16} className="rotate-180" /></button>
+                      <button className="mr-1 inline-grid size-8 place-items-center rounded-full hover:bg-tegel disabled:opacity-30" aria-label="Later tonen" disabled={reorder.isPending || data.items.indexOf(r) === data.items.length - 1} onClick={() => reorder.mutate({ from: data.items.indexOf(r), to: data.items.indexOf(r) + 1 })}><Icon.ChevronDown size={16} /></button>
+                    </>}
                     {canEdit && <>
                       <button className="btn-ghost btn-sm h-8" onClick={() => open(r)}>Bewerken</button>
                       <button className="ml-1 inline-grid size-8 place-items-center rounded-full text-rood hover:bg-rood-soft" aria-label="Verwijderen" onClick={() => confirm(`"${rowTitle(r)}" verwijderen?`) && del.mutate(r[idKey])}><Icon.Trash size={16} /></button>
@@ -199,7 +269,7 @@ export function CrudEditor({ resource, title, fields, rowTitle, empty, adminOnly
       )}
       <Modal open={!!edit} onClose={() => setEdit(null)} title={edit?.__new ? `${title}: nieuw` : `${title}: bewerken`}>
         <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); save.mutate(form); }}>
-          {fields.map((f) => (
+          {fields.filter((f) => !f.showIf || f.showIf(form)).map((f) => (
             <Field key={f.key} label={f.label} hint={f.hint} htmlFor={`f-${f.key}`}>
               {f.type === 'textarea' ? <textarea id={`f-${f.key}`} className="input" rows={4} value={form[f.key] ?? ''} required={f.required} onChange={(e) => setForm({ ...form, [f.key]: e.target.value })} />
                 : f.type === 'number' ? <input id={`f-${f.key}`} type="number" className="input input-sm" value={form[f.key] ?? ''} onChange={(e) => setForm({ ...form, [f.key]: e.target.value === '' ? null : Number(e.target.value) })} />
@@ -208,6 +278,10 @@ export function CrudEditor({ resource, title, fields, rowTitle, empty, adminOnly
                 : f.type === 'bool' ? <div><Toggle checked={!!form[f.key]} onChange={(v) => setForm({ ...form, [f.key]: v })} /></div>
                 : f.type === 'datetime' ? <input id={`f-${f.key}`} type="datetime-local" className="input input-sm" value={toLocalInput(form[f.key])} onChange={(e) => setForm({ ...form, [f.key]: fromLocalInput(e.target.value) })} />
                 : f.type === 'image' ? <ImageUpload kind="banners" value={form[f.key]} onChange={(u) => setForm({ ...form, [f.key]: u })} />
+                : f.type === 'products' ? <ProductPicker value={form[f.key] ?? []} max={f.max} onChange={(ids) => setForm({ ...form, [f.key]: ids })} />
+                : f.type === 'multi' ? <div className="flex flex-wrap gap-1.5">{f.options!.map((o) => { const on = (form[f.key] ?? []).includes(o.v); return (
+                    <button key={o.v} type="button" aria-pressed={on} className={`chip ${on ? 'chip-active' : ''}`} onClick={() => setForm({ ...form, [f.key]: on ? form[f.key].filter((x: string) => x !== o.v) : [...(form[f.key] ?? []), o.v] })}>{o.l}</button>); })}</div>
+                : f.type === 'color' ? <div className="flex items-center gap-2"><input id={`f-${f.key}`} type="color" className="h-10 w-14 rounded-lg border border-lijn bg-kaart" value={form[f.key] || '#FFE3C2'} onChange={(e) => setForm({ ...form, [f.key]: e.target.value.toUpperCase() })} /><input className="input input-sm w-32" value={form[f.key] ?? ''} onChange={(e) => setForm({ ...form, [f.key]: e.target.value })} /></div>
                 : <input id={`f-${f.key}`} className="input input-sm" value={form[f.key] ?? ''} required={f.required} onChange={(e) => setForm({ ...form, [f.key]: e.target.value })} />}
             </Field>
           ))}

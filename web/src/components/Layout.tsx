@@ -23,7 +23,7 @@ export function OpenStatus({ compact = false }: { compact?: boolean }) {
   );
 }
 
-function SearchBox({ onDone }: { onDone?: () => void }) {
+export function SearchBox({ onDone, autoFocus = false }: { onDone?: () => void; autoFocus?: boolean }) {
   const [term, setTerm] = useState('');
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
@@ -48,7 +48,7 @@ function SearchBox({ onDone }: { onDone?: () => void }) {
         <label className="flex items-center gap-2 rounded-full bg-kaart/95 h-11 px-4 text-inkt focus-within:ring-4 focus-within:ring-vuur/30">
           <Icon.Search size={18} className="text-grijs shrink-0" />
           <span className="sr-only">Zoeken</span>
-          <input value={term} onChange={(e) => { setTerm(e.target.value); setActive(-1); setOpen(true); }} onFocus={() => setOpen(true)}
+          <input value={term} onChange={(e) => { setTerm(e.target.value); setActive(-1); setOpen(true); }} onFocus={() => setOpen(true)} autoFocus={autoFocus}
             onKeyDown={(e) => {
               if (e.key === 'ArrowDown') { e.preventDefault(); setActive((a) => Math.min(a + 1, products.length - 1)); }
               if (e.key === 'ArrowUp') { e.preventDefault(); setActive((a) => Math.max(a - 1, -1)); }
@@ -146,6 +146,8 @@ function Header() {
   );
 }
 
+const hideBottomNav = (path: string) => path === '/afrekenen' || path.startsWith('/bestelling');
+
 function StickyCartBar() {
   const { data } = useCart();
   const loc = useLocation();
@@ -153,8 +155,8 @@ function StickyCartBar() {
   if (!count || ['/mandje', '/afrekenen'].includes(loc.pathname) || loc.pathname.startsWith('/bestelling')) return null;
   const t = data!.totals;
   return (
-    <div className="md:hidden fixed inset-x-0 bottom-0 z-40 p-3 pb-[max(12px,env(safe-area-inset-bottom))] bg-gradient-to-t from-maan via-maan/90 to-transparent">
-      <Link to="/mandje" className="flex h-14 items-center justify-between rounded-full bg-vuur px-5 text-white font-semibold shadow-[var(--shadow-pop)]">
+    <div className="md:hidden fixed inset-x-0 bottom-[calc(64px+env(safe-area-inset-bottom))] z-40 px-3 pb-2">
+      <Link to="/mandje" className="flex h-12 items-center justify-between rounded-full bg-vuur px-4 text-white font-semibold shadow-[var(--shadow-pop)]">
         <span className="inline-flex items-center gap-2"><span className="grid size-7 place-items-center rounded-full bg-white/20 text-sm">{count}</span> Bekijk mandje</span>
         <span className="tabular-nums">{euro(t.itemsTotalCents)}</span>
       </Link>
@@ -162,11 +164,39 @@ function StickyCartBar() {
   );
 }
 
+/** App-style tab bar on phones. */
+function BottomNav() {
+  const { data } = useCart();
+  const { me } = useMe();
+  const loc = useLocation();
+  if (hideBottomNav(loc.pathname)) return null;
+  const count = data?.totals.lines.reduce((a, l) => a + l.qty, 0) ?? 0;
+  const tabs = [
+    { to: '/', l: 'Ontdek', i: <Icon.Home size={22} />, end: true },
+    { to: '/aanbiedingen', l: 'Aanbiedingen', i: <Icon.Tag size={22} /> },
+    { to: '/zoeken', l: 'Zoeken', i: <Icon.Search size={22} /> },
+    { to: '/mandje', l: 'Mandje', i: <Icon.Cart size={22} />, n: count },
+    { to: me ? (me.role === 'customer' ? '/account' : '/beheer') : '/inloggen', l: me ? 'Account' : 'Inloggen', i: <Icon.User size={22} /> },
+  ];
+  return (
+    <nav aria-label="Snelmenu" className="md:hidden fixed inset-x-0 bottom-0 z-40 border-t border-lijn bg-kaart/95 backdrop-blur pb-[env(safe-area-inset-bottom)]">
+      <div className="grid h-16 grid-cols-5">
+        {tabs.map((t) => (
+          <NavLink key={t.l} to={t.to} end={t.end} className={({ isActive }) => `relative flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold ${isActive ? 'text-vuur' : 'text-grijs'}`}>
+            <span className="relative">{t.i}{!!t.n && <span className="absolute -right-2.5 -top-1.5 grid min-w-[18px] h-[18px] place-items-center rounded-full bg-vuur px-1 text-[10px] font-bold text-white">{t.n}</span>}</span>
+            {t.l}
+          </NavLink>
+        ))}
+      </div>
+    </nav>
+  );
+}
+
 function Footer() {
   const { data } = useConfig();
   const s = data?.store;
   return (
-    <footer className="mt-20 bg-nacht text-white/80">
+    <footer className="mt-16 bg-nacht text-white/80 pb-[calc(124px+env(safe-area-inset-bottom))] md:pb-0">
       <div className="container-x grid gap-10 py-14 sm:grid-cols-2 lg:grid-cols-4">
         <div>
           <Logo light />
@@ -231,6 +261,7 @@ export function SiteLayout() {
       </main>
       <Footer />
       <StickyCartBar />
+      <BottomNav />
     </div>
   );
 }

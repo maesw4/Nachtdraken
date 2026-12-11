@@ -484,12 +484,38 @@ crud('postcode-rules', 'postcode_rules', z.object({
   pc4: z.string().regex(/^[1-9][0-9]{3}$/, 'Vul de 4 cijfers van een postcode in.'), rule: z.enum(['allow', 'deny']), note: z.string().max(200).default(''),
 }), { pc4: 'pc4', rule: 'rule', note: 'note' }, 'pc4');
 
+const zIds = (max: number) => z.array(z.string().uuid()).max(max, `Kies maximaal ${max} producten.`).transform((a) => [...new Set(a)]).default([]);
+const zInternalLink = z.string().max(300).regex(/^$|^\/[^\s]*$/, 'Gebruik een link binnen de winkel, die begint met /').default('');
+
 crud('banners', 'promotions', z.object({
+  eyebrow: z.string().trim().max(40).default(''),
   title: z.string().trim().min(2).max(120), subtitle: z.string().max(300).default(''), ctaLabel: z.string().max(40).default(''),
   ctaHref: z.string().max(300).regex(/^\/[^\s]*$|^https:\/\//, 'Gebruik een link die begint met / of https://').default('/winkel'),
-  imageUrl: zImageUrl.default(null), theme: z.enum(['nacht', 'vuur', 'gloed', 'maan']).default('nacht'),
+  imageUrl: zImageUrl.default(null), theme: z.enum(['nacht', 'vuur', 'gloed', 'maan', 'bes', 'mint', 'lucht', 'paars']).default('nacht'),
+  productIds: zIds(6),
   active: z.boolean().default(true), sort: z.number().int().default(0), startsAt: zDateTime, endsAt: zDateTime,
-}), { title: 'title', subtitle: 'subtitle', ctaLabel: 'cta_label', ctaHref: 'cta_href', imageUrl: 'image_url', theme: 'theme', active: 'active', sort: 'sort', startsAt: 'starts_at', endsAt: 'ends_at' }, 'sort', false, 'image_url');
+}), { eyebrow: 'eyebrow', title: 'title', subtitle: 'subtitle', ctaLabel: 'cta_label', ctaHref: 'cta_href', imageUrl: 'image_url', theme: 'theme', productIds: 'product_ids',
+  active: 'active', sort: 'sort', startsAt: 'starts_at', endsAt: 'ends_at' }, 'sort', false, 'image_url');
+
+crud('collections', 'collections', z.object({
+  slug: z.string().trim().toLowerCase().regex(/^[a-z0-9-]{2,60}$/, 'Gebruik 2–60 kleine letters, cijfers of streepjes.'),
+  title: z.string().trim().min(2).max(80), subtitle: z.string().max(200).default(''),
+  color: z.string().regex(/^#[0-9A-Fa-f]{6}$/, 'Gebruik een kleurcode zoals #FFB27A.').default('#FFE3C2'),
+  imageUrl: zImageUrl.default(null), productIds: zIds(60), active: z.boolean().default(true), sort: z.number().int().default(0),
+}), { slug: 'slug', title: 'title', subtitle: 'subtitle', color: 'color', imageUrl: 'image_url', productIds: 'product_ids', active: 'active', sort: 'sort' },
+'sort, title', false, 'image_url');
+
+crud('home-sections', 'home_sections', z.object({
+  title: z.string().trim().min(2).max(80), subtitle: z.string().max(200).default(''),
+  kind: z.enum(['popular', 'deals', 'new', 'again', 'bundles', 'categories', 'products', 'collection', 'occasions']),
+  categorySlugs: z.array(z.string().regex(/^[a-z0-9-]+$/)).max(12).default([]), productIds: zIds(40),
+  collectionId: z.preprocess((v) => (v === '' || v === undefined ? null : v), z.string().uuid().nullable()), link: zInternalLink,
+  maxItems: z.number().int().min(1).max(40).default(12), active: z.boolean().default(true), sort: z.number().int().default(0),
+}).refine((s) => s.kind !== 'categories' || s.categorySlugs.length > 0, { message: 'Kies minstens één categorie.', path: ['categorySlugs'] })
+  .refine((s) => s.kind !== 'products' || s.productIds.length > 0, { message: 'Kies minstens één product.', path: ['productIds'] })
+  .refine((s) => s.kind !== 'collection' || !!s.collectionId, { message: 'Kies een collectie.', path: ['collectionId'] }),
+{ title: 'title', subtitle: 'subtitle', kind: 'kind', categorySlugs: 'category_slugs', productIds: 'product_ids', collectionId: 'collection_id', link: 'link',
+  maxItems: 'max_items', active: 'active', sort: 'sort' }, 'sort', false);
 
 crud('faqs', 'faqs', z.object({
   question: z.string().trim().min(3).max(300), answer: z.string().trim().min(3).max(3000), sort: z.number().int().default(0), active: z.boolean().default(true),

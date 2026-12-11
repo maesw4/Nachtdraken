@@ -62,7 +62,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastCtx.Provider value={{ show }}>
       {children}
-      <div className="fixed z-[100] left-1/2 -translate-x-1/2 bottom-24 md:bottom-6 flex flex-col gap-2 w-[min(92vw,420px)]" aria-live="polite">
+      <div className="fixed z-[100] left-1/2 -translate-x-1/2 bottom-[calc(136px+env(safe-area-inset-bottom))] md:bottom-6 flex flex-col gap-2 w-[min(92vw,420px)]" aria-live="polite">
         {toasts.map((t) => (
           <div key={t.id} role="status" className={`animate-slide-up rounded-2xl px-4 py-3 text-sm font-medium shadow-[var(--shadow-pop)] ${t.kind === 'error' ? 'bg-rood text-white' : t.kind === 'info' ? 'bg-kaart text-inkt' : 'bg-nacht text-white'}`}>
             {t.text}

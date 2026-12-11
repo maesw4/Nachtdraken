@@ -49,6 +49,10 @@ The schema has 40 tables. Every table has a UUID or bigserial key, `created_at`,
 - **Commerce:**
   - `shopping_carts` and `cart_items`, server-side and identified by a random token.
   - `discount_codes`, `discount_redemptions`, `promotions`.
+- **Homepage merchandising** (`20261211120000_homepage_merchandising.sql`, managed under /beheer/homepage):
+  - `promotions`: the campaign banners, with `eyebrow`, `theme` and `product_ids` (the packshots that form the banner composition).
+  - `collections`: occasion collections (Filmavond, Gameavond, …), an ordered `product_ids` list, shown at `/collectie/<slug>`.
+  - `home_sections`: the product rails and the occasions block on the homepage, in admin-chosen order (`kind`: popular, deals, new, again, bundles, categories, products, collection, occasions).
 - **Loyalty:** `loyalty_accounts` (balance), `loyalty_transactions` (the ledger), `loyalty_rewards`, `loyalty_redemptions` (personal vouchers).
 - **Delivery:** `delivery_zones` (distance bands with fee and minimum order), `postcode_rules`, `delivery_settings`.
 - **Orders:**
@@ -82,7 +86,7 @@ All balance changes go through two SECURITY DEFINER functions that browsers cann
 
 | Function | Who | Security |
 |---|---|---|
-| `get_public_config`, `get_home`, `list_products`, `get_product`, `search_suggest`, `get_image_credits` | everyone | SECURITY DEFINER. Returns only active, public catalogue and content (no tobacco, no hidden or deleted items). |
+| `get_public_config`, `get_home`, `get_collection`, `list_products`, `get_product`, `search_suggest`, `get_image_credits` | everyone | SECURITY DEFINER. Returns only active, public catalogue and content (no tobacco, no hidden or deleted items). |
 | `get_me` | everyone | The current user (or null), with `isStaff`/`isAdmin` computed from `admin_users`. |
 | `my_orders`, `my_account_stats`, `my_points`, `my_addresses` | signed in | SECURITY INVOKER, so **RLS applies**: a customer can only ever get their own rows. |
 
