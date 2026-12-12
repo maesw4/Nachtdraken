@@ -144,6 +144,11 @@ enabled = true
 verify_jwt = false
 import_map = "./functions/import_map.json"
 
+[functions.track]
+enabled = true
+verify_jwt = false
+import_map = "./functions/import_map.json"
+
 [functions.validate-delivery-area]
 enabled = true
 verify_jwt = false

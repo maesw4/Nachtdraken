@@ -25,7 +25,7 @@ export function renderBody(body: string, vars: Record<string, string | number>, 
   const htmlFilled = fill(body, vars, raw, true);
   const html = htmlFilled.split(/\n{2,}/).map((block) => {
     const btn = /^\s*\[\[([^|\]]+)\|([^\]]+)\]\]\s*$/.exec(block);
-    if (btn) return `<p style="margin:24px 0"><a href="${btn[2]!.trim()}" style="background:#FF5A1F;color:#fff;text-decoration:none;padding:14px 22px;border-radius:999px;font-weight:700;display:inline-block">${btn[1]!.trim()}</a></p>`;
+    if (btn) return `<p style="margin:24px 0"><a href="${btn[2]!.trim()}" style="background:#E43B24;color:#fff;text-decoration:none;padding:14px 22px;border-radius:999px;font-weight:700;display:inline-block">${btn[1]!.trim()}</a></p>`;
     if (/^\s*<(table|div)/.test(block)) return block;
     return `<p style="margin:0 0 16px;line-height:1.55">${block.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/\n/g, '<br>')}</p>`;
   }).join('\n');
@@ -41,7 +41,7 @@ export async function wrapLayout(inner: string, opts: { unsubscribeUrl?: string;
 <span style="display:none">${escapeHtml(opts.preheader ?? '')}</span>
 <table width="100%" cellpadding="0" cellspacing="0" style="background:#F7F5F0;padding:24px 12px"><tr><td align="center">
 <table width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#fff;border-radius:20px;overflow:hidden">
-<tr><td style="background:#12122B;padding:22px 28px;color:#fff;font-size:22px;font-weight:800;letter-spacing:-0.02em">🐉 Nachtdraken</td></tr>
+<tr><td style="background:#101010;padding:22px 28px"><img src="${env.publicUrl}/brand/nachtdraken-logo-email-on-dark.png" width="150" height="30" alt="Nachtdraken" style="display:block;border:0;height:30px;width:150px;color:#fff;font-size:22px;font-weight:800"></td></tr>
 <tr><td style="padding:28px;font-size:15px">${inner}</td></tr>
 <tr><td style="padding:18px 28px;background:#F1EEE7;font-size:12px;color:#5b5b70;line-height:1.5">
 ${escapeHtml(s.store.name)} · ${escapeHtml(addr)}${s.store.kvk ? ` · KvK ${escapeHtml(s.store.kvk)}` : ''}<br>

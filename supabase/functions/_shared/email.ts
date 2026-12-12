@@ -30,7 +30,7 @@ export function renderBody(body: string, vars: Record<string, string | number>, 
     if (btn) {
       const href = btn[2]!.trim();
       const safe = /^(https?:\/\/|mailto:|#)/.test(href) ? href : '#';
-      return `<p style="margin:24px 0"><a href="${safe}" style="background:#FF6A2B;color:#fff;text-decoration:none;padding:14px 22px;border-radius:999px;font-weight:700;display:inline-block">${btn[1]!.trim()}</a></p>`;
+      return `<p style="margin:24px 0"><a href="${safe}" style="background:#E43B24;color:#fff;text-decoration:none;padding:14px 22px;border-radius:999px;font-weight:700;display:inline-block">${btn[1]!.trim()}</a></p>`;
     }
     if (/^\s*<(table|div)/.test(block)) return block;
     return `<p style="margin:0 0 16px;line-height:1.55">${block.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/\n/g, '<br>')}</p>`;
@@ -47,7 +47,7 @@ export async function wrapLayout(inner: string, opts: { unsubscribeUrl?: string;
 <span style="display:none">${escapeHtml(opts.preheader ?? '')}</span>
 <table width="100%" cellpadding="0" cellspacing="0" style="background:#F4F2EE;padding:24px 12px"><tr><td align="center">
 <table width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#fff;border-radius:20px;overflow:hidden">
-<tr><td style="background:#101010;padding:22px 28px;color:#fff;font-size:22px;font-weight:800;letter-spacing:-0.02em">🐉 Nachtdraken</td></tr>
+<tr><td style="background:#101010;padding:22px 28px"><img src="${env.siteUrl}/brand/nachtdraken-logo-email-on-dark.png" width="150" height="30" alt="Nachtdraken" style="display:block;border:0;height:30px;width:150px;color:#fff;font-size:22px;font-weight:800"></td></tr>
 <tr><td style="padding:28px;font-size:15px">${inner}</td></tr>
 <tr><td style="padding:18px 28px;background:#EFECE6;font-size:12px;color:#5b5b5b;line-height:1.5">
 ${escapeHtml(s.store.name)}${addr ? ` · ${escapeHtml(addr)}` : ''}${s.store.kvk ? ` · KvK ${escapeHtml(s.store.kvk)}` : ''}<br>

@@ -75,7 +75,7 @@ app.get('/dashboard', async (c) => {
   const recent = await q<any>(`select number, contact_name, total_cents, status, payment_status, created_at from orders order by created_at desc limit 8`);
   const byStatus = await q(`select status, count(*)::int n from orders where status in ('new','preparing','ready','out_for_delivery') group by status`);
   const openTickets = (await one<any>(`select count(*)::int n from support_tickets where status <> 'gesloten'`))!.n;
-  const lowStock = await q(`select id, name, stock from products where deleted_at is null and stock is not null and stock <= 5 order by stock limit 8`);
+  const lowStock = await q(`select id, name, stock from products where deleted_at is null and available and stock is not null and stock <= low_stock_threshold order by stock limit 8`);
   return c.json({
     days, revenueCents: k.revenue, orders: k.orders, aovCents: k.aov, activeCustomers: k.active_customers, returningCustomers: returning,
     totalCustomers, todayOrders: today.n, todayRevenueCents: today.rev, series, bestSellers: best,
@@ -138,12 +138,15 @@ app.get('/products', async (c) => {
   if (qs.filter === 'unavailable') where.push(`(not p.available or (p.stock is not null and p.stock <= 0))`);
   if (qs.filter === 'promo') where.push(`p.promo_price_cents is not null`);
   if (qs.filter === 'bundles') where.push(`p.is_bundle`);
-  if (qs.filter === 'lowstock') where.push(`p.stock is not null and p.stock <= 5`);
+  if (qs.filter === 'lowstock') where.push(`p.stock is not null and p.stock > 0 and p.stock <= p.low_stock_threshold`);
+  if (qs.filter === 'soldout') where.push(`p.stock is not null and p.stock <= 0`);
   if (qs.filter === 'nophoto') where.push(`coalesce(p.image_url, '') = ''`);
-  const rows = await q<any>(`select public.product_json(p, c, $1) as dto, p.price_cents, p.promo_price_cents, p.stock, p.available, p.sort
+  const rows = await q<any>(`select public.product_json(p, c, $1) as dto, p.price_cents, p.promo_price_cents, p.stock, p.available, p.sort,
+                                    p.low_stock_threshold, p.hide_when_sold_out, public.stock_status(p) as stock_status
                                from products p left join product_categories c on c.id = p.category_id
                               where ${where.join(' and ')} order by c.sort nulls last, p.sort, p.name`, params);
-  return c.json({ products: rows.map((r) => ({ ...r.dto, raw: { price_cents: r.price_cents, promo_price_cents: r.promo_price_cents, stock: r.stock, available: r.available, sort: r.sort } })) });
+  return c.json({ products: rows.map((r) => ({ ...r.dto, raw: { price_cents: r.price_cents, promo_price_cents: r.promo_price_cents, stock: r.stock, available: r.available, sort: r.sort,
+    low_stock_threshold: r.low_stock_threshold, hide_when_sold_out: r.hide_when_sold_out, stock_status: r.stock_status } })) });
 });
 
 app.get('/products/:id', async (c) => {
@@ -169,6 +172,9 @@ const productSchema = z.object({
   imageSourceUrl: z.union([z.literal(''), z.string().trim().url('Vul een geldige bron-URL in (https://…).').max(500).refine((u) => /^https?:\/\//.test(u), 'Alleen http(s)-links.')]).default(''),
   imageWidth: z.number().int().min(1).max(10000).nullable().optional(), imageHeight: z.number().int().min(1).max(10000).nullable().optional(),
   stock: z.number().int().min(0).max(1_000_000).nullable().default(null), available: z.boolean().default(true),
+  // The stock the form was loaded with: if orders changed it in the meantime, saving must not silently overwrite it.
+  stockBase: z.number().int().nullable().optional(),
+  lowStockThreshold: z.number().int().min(0).max(100000).default(5), hideWhenSoldOut: z.boolean().default(false),
   ageRestricted: z.boolean().default(false), isBundle: z.boolean().default(false), featured: z.boolean().default(false),
   isNew: z.boolean().default(false), tags: z.array(z.string().max(40)).max(20).default([]), sort: z.number().int().default(0),
   bundleItems: z.array(z.object({ productId: z.string().uuid(), qty: z.number().int().min(1).max(99) })).max(30).default([]),
@@ -205,18 +211,25 @@ async function saveProduct(id: string | null, b: z.infer<typeof productSchema>, 
     await setActor(db, userId, id ? 'correctie' : 'nieuw product');
     if (await one(`select 1 from products where slug = $1 and ($2::uuid is null or id <> $2)`, [slug, id], db)) slug = `${slug}-${crypto.randomUUID().slice(0, 4)}`;
     if (b.categoryId && !(await one(`select 1 from product_categories where id = $1`, [b.categoryId], db))) throw badRequest('Onbekende categorie.');
+    if (id && b.stockBase !== undefined) {
+      const cur = await one<any>(`select stock from products where id = $1 for update`, [id], db);
+      if (cur && cur.stock !== b.stockBase && cur.stock !== b.stock) {
+        throw conflict(`De voorraad is intussen gewijzigd door een bestelling (nu ${cur.stock ?? 'niet bijgehouden'}). Herlaad de pagina en pas de voorraad opnieuw aan.`, 'stock_changed');
+      }
+    }
     const vals = [slug, b.name, b.description, b.categoryId, b.priceCents, b.promoPriceCents, b.promoStartsAt ?? null, b.promoEndsAt ?? null,
-      b.depositCents, b.unitLabel, b.unitPriceLabel, b.points, b.stock, b.available, b.ageRestricted, b.isBundle, b.featured, b.isNew, b.tags, b.sort];
+      b.depositCents, b.unitLabel, b.unitPriceLabel, b.points, b.stock, b.available, b.ageRestricted, b.isBundle, b.featured, b.isNew, b.tags, b.sort,
+      b.lowStockThreshold, b.hideWhenSoldOut];
     let row: any;
     if (id) {
       if (!(await one(`select 1 from products where id = $1 and deleted_at is null for update`, [id], db))) throw notFound();
       row = await one(`update products set slug=$2, name=$3, description=$4, category_id=$5, price_cents=$6, promo_price_cents=$7, promo_starts_at=$8, promo_ends_at=$9,
               deposit_cents=$10, unit_label=$11, unit_price_label=$12, points=$13, stock=$14, available=$15, age_restricted=$16, is_bundle=$17,
-              featured=$18, is_new=$19, tags=$20, sort=$21 where id = $1 returning id`, [id, ...vals], db);
+              featured=$18, is_new=$19, tags=$20, sort=$21, low_stock_threshold=$22, hide_when_sold_out=$23 where id = $1 returning id`, [id, ...vals], db);
     } else {
       row = await one(`insert into products (slug, name, description, category_id, price_cents, promo_price_cents, promo_starts_at, promo_ends_at, deposit_cents,
-              unit_label, unit_price_label, points, stock, available, age_restricted, is_bundle, featured, is_new, tags, sort)
-              values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) returning id`, vals, db);
+              unit_label, unit_price_label, points, stock, available, age_restricted, is_bundle, featured, is_new, tags, sort, low_stock_threshold, hide_when_sold_out)
+              values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) returning id`, vals, db);
     }
     const replaced = await savePrimaryImage(db, row.id, b, userId);
     await db.query(`delete from bundle_items where bundle_id = $1`, [row.id]);
@@ -243,15 +256,26 @@ app.put('/products/:id', async (c) => {
 app.patch('/products/:id', async (c) => {
   const u = requireStaff(c);
   const id = uuidParam(c);
-  const b = await body(c, z.object({ available: z.boolean().optional(), stock: z.number().int().min(0).max(1_000_000).nullable().optional(), priceCents: zCents.optional() }));
+  const b = await body(c, z.object({
+    available: z.boolean().optional(), stock: z.number().int().min(0).max(1_000_000).nullable().optional(), priceCents: zCents.optional(),
+    // Replenish (positive) or correct (negative) relative to the CURRENT stock, so orders placed meanwhile are never overwritten.
+    addStock: z.number().int().min(-1_000_000).max(1_000_000).optional(),
+    lowStockThreshold: z.number().int().min(0).max(100000).optional(), hideWhenSoldOut: z.boolean().optional(),
+  }));
   const r = await tx(async (db) => {
-    await setActor(db, u.id, 'voorraadtelling');
+    await setActor(db, u.id, b.addStock !== undefined ? (b.addStock >= 0 ? 'aangevuld' : 'correctie') : 'voorraadtelling');
     const prev = await one<any>(`select * from products where id = $1 and deleted_at is null for update`, [id], db);
     if (!prev) throw notFound();
+    if (b.addStock !== undefined) {
+      if (b.stock !== undefined) throw badRequest('Geef óf een nieuwe voorraad óf een aanvulling op.');
+      if (prev.stock + b.addStock < 0 && prev.stock !== null) throw badRequest(`De voorraad kan niet onder 0 komen (nu ${prev.stock}).`);
+      b.stock = Math.max(0, (prev.stock ?? 0) + b.addStock);
+    }
     if (b.priceCents !== undefined && prev.promo_price_cents != null && prev.promo_price_cents >= b.priceCents) throw badRequest('De nieuwe prijs moet hoger zijn dan de actieprijs.');
     return one(`update products set available = coalesce($2, available), stock = case when $3::boolean then $4::int else stock end,
-                       price_cents = coalesce($5, price_cents) where id = $1 returning *`,
-      [id, b.available ?? null, b.stock !== undefined, b.stock ?? null, b.priceCents ?? null], db);
+                       price_cents = coalesce($5, price_cents), low_stock_threshold = coalesce($6, low_stock_threshold),
+                       hide_when_sold_out = coalesce($7, hide_when_sold_out) where id = $1 returning *, public.stock_status(products.*) as stock_status`,
+      [id, b.available ?? null, b.stock !== undefined, b.stock ?? null, b.priceCents ?? null, b.lowStockThreshold ?? null, b.hideWhenSoldOut ?? null], db);
   });
   await audit(u.id, 'update', 'product', id, b);
   return c.json(r);
@@ -265,6 +289,26 @@ app.delete('/products/:id', async (c) => {
   await q(`delete from cart_items where product_id = $1`, [id]);
   await audit(u.id, 'delete', 'product', id);
   return c.json({ ok: true });
+});
+
+// ───────────── Website analytics (admins only) ─────────────
+// Aggregated in the database (analytics_report); the browser never receives individual events or session ids.
+const RANGES: Record<string, { days: number | null; bucket: 'hour' | 'day' | 'week' }> = {
+  today: { days: 0, bucket: 'hour' }, '7d': { days: 7, bucket: 'day' }, '30d': { days: 30, bucket: 'day' },
+  '90d': { days: 90, bucket: 'week' }, all: { days: null, bucket: 'week' },
+};
+app.get('/analytics', async (c) => {
+  requireAdmin(c);
+  const range = RANGES[c.req.query('range') ?? '7d'] ? (c.req.query('range') ?? '7d') : '7d';
+  const cfg = RANGES[range];
+  // Periods follow the Amsterdam calendar day: "Vandaag" starts at local midnight.
+  const from = (await one<{ f: string }>(
+    `select case when $1::int is null then coalesce((select least(min(started_at), (select min(paid_at) from orders where paid_at is not null)) from analytics_sessions), now() - interval '7 days')
+                 else (date_trunc('day', now() at time zone 'Europe/Amsterdam') - make_interval(days => greatest($1::int - 1, 0))) at time zone 'Europe/Amsterdam' end as f`,
+    [cfg.days]))!.f;
+  const bucket = range === 'all' && Date.now() - new Date(from).getTime() < 120 * 864e5 ? 'day' : cfg.bucket;
+  const r = await one<{ r: any }>(`select public.analytics_report($1::timestamptz, now() + interval '1 minute', $2) r`, [from, bucket]);
+  return c.json({ range, from, bucket, ...r!.r });
 });
 
 // ───────────── Orders (read) ─────────────

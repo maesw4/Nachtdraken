@@ -28,6 +28,7 @@ export interface CheckoutInput {
   paymentMethod: string; code: string | null; redemptionId: string | null;
   birthDate: string | null; marketingOptIn: boolean; saveAddress: boolean; acceptTerms: boolean;
   idempotencyKey: string | null;
+  analyticsSession?: string | null;   // anonymous analytics session (only when the visitor accepted analytics)
 }
 
 export function ageOn(birthDate: string, ymd: string) {
@@ -105,14 +106,14 @@ export async function createOrder(input: CheckoutInput) {
       `insert into orders (number, customer_id, cart_id, payment_method, access_token_hash, idempotency_key, contact_name, contact_email, contact_phone,
          postcode, house_number, addition, street, city, lat, lng, distance_m, zone_id, instructions,
          items_total_cents, deposit_total_cents, discount_code_id, code_discount_cents, redemption_id, reward_discount_cents, points_redeemed,
-         delivery_fee_cents, total_cents, points_to_earn, contains_age_restricted, declared_birth_date, id_check_status, marketing_opt_in)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33)
+         delivery_fee_cents, total_cents, points_to_earn, contains_age_restricted, declared_birth_date, id_check_status, marketing_opt_in, analytics_session)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34)
        returning *`,
       [number, cust.id, cart.id, input.paymentMethod, accessHash, input.idempotencyKey, input.name, input.email.trim().toLowerCase(), input.phone,
         address.postcode, address.houseNumber, address.addition, address.street, address.city, address.lat, address.lng,
         coverage.distanceM, zone.id, input.instructions, t.itemsTotalCents, t.depositTotalCents, t.code?.id ?? null, t.codeDiscountCents,
         t.reward?.redemptionId ?? null, t.rewardDiscountCents, t.reward?.pointsCost ?? 0, t.deliveryFeeCents, t.totalCents, t.pointsToEarn,
-        t.containsAgeRestricted, declaredBirth, t.containsAgeRestricted ? 'vereist' : 'niet_nodig', input.marketingOptIn], c))!;
+        t.containsAgeRestricted, declaredBirth, t.containsAgeRestricted ? 'vereist' : 'niet_nodig', input.marketingOptIn, input.analyticsSession ?? null], c))!;
 
     await stockContext(c, 'order', o.id, input.user?.id ?? null);
     for (const l of t.lines) {
@@ -158,12 +159,22 @@ export async function startPayment(order: { id: string; number: string; total_ce
   return pay;
 }
 
+/** Puts the items of an order's lines back into stock, once per line (order_items.restocked). */
+async function restockLines(c: Db, orderId: string, which: 'all' | 'age_restricted') {
+  const items = await q<{ id: string; product_id: string; qty: number }>(
+    `update order_items set restocked = true
+      where order_id = $1 and product_id is not null and not restocked and ($2 = 'all' or age_restricted)
+      returning id, product_id, qty`, [orderId, which], c);
+  for (const i of items) await c.query(`update products set stock = stock + $2 where id = $1 and stock is not null`, [i.product_id, i.qty]);
+  return items.length;
+}
+
 /** Releases what an unpaid order reserved: stock, discount-code use and the loyalty voucher (points stay on the voucher). */
 async function releaseReservations(c: Db, orderId: string, actor: string | null) {
   await stockContext(c, 'order_release', orderId, actor);
-  const items = await q<{ product_id: string; qty: number }>(`select product_id, qty from order_items where order_id = $1 and product_id is not null`, [orderId], c);
-  for (const i of items) await c.query(`update products set stock = stock + $2 where id = $1 and stock is not null`, [i.product_id, i.qty]);
+  await restockLines(c, orderId, 'all');
   await c.query(`update discount_redemptions set released = true where order_id = $1`, [orderId]);
+  await c.query(`update orders set analytics_session = null where id = $1`, [orderId]);
   await c.query(`update loyalty_redemptions set status = 'active', order_id = null where order_id = $1 and status = 'reserved'`, [orderId]);
 }
 
@@ -250,7 +261,7 @@ export async function applyPaymentStatus(providerPaymentId: string, status: PayS
         // Late success after the reservations were released (bank delay): take them again.
         await stockContext(c, 'order', o.id, null);
         await c.query(`update discount_redemptions set released = false where order_id = $1`, [o.id]);
-        const items = await q<any>(`select product_id, qty from order_items where order_id = $1 and product_id is not null`, [o.id], c);
+        const items = await q<any>(`update order_items set restocked = false where order_id = $1 and product_id is not null and restocked returning product_id, qty`, [o.id], c);
         for (const i of items) await c.query(`update products set stock = greatest(0, stock - $2) where id = $1 and stock is not null`, [i.product_id, i.qty]);
         if (o.redemption_id) {
           const red = await one<any>(`select * from loyalty_redemptions where id = $1 for update`, [o.redemption_id], c);
@@ -270,6 +281,7 @@ export async function applyPaymentStatus(providerPaymentId: string, status: PayS
         await c.query(`delete from cart_items where cart_id = $1`, [o.cart_id]);
       }
       await logEvent(c, o.customer_id, 'betaling', `Betaling ontvangen voor ${o.number} (${euro(o.total_cents)})`, { orderId: o.id });
+      await recordPurchaseAnalytics(c, o);
       const earned = s.loyalty.awardOn === 'paid' ? await awardOrderPoints(c, o.id) : 0;
       return { order: o, event: 'paid' as const, earned };
     }
@@ -289,6 +301,19 @@ export async function applyPaymentStatus(providerPaymentId: string, status: PayS
     await sendSoon(ids);
   }
   return result.event;
+}
+
+/** Purchase events for the analytics funnel: written only here, from a confirmed payment, never by the browser.
+ *  The link between the order and the anonymous analytics session is removed right after. */
+async function recordPurchaseAnalytics(c: Db, o: { id: string; analytics_session: string | null }) {
+  if (!o.analytics_session) return;
+  const s = await one(`select 1 from analytics_sessions where id = $1`, [o.analytics_session], c);
+  if (s) {
+    await c.query(`insert into analytics_events (session_id, type) values ($1, 'order_completed')`, [o.analytics_session]);
+    await c.query(`insert into analytics_events (session_id, type, product_id, qty)
+                   select $1, 'purchase', product_id, qty from order_items where order_id = $2 and product_id is not null`, [o.analytics_session, o.id]);
+  }
+  await c.query(`update orders set analytics_session = null where id = $1`, [o.id]);
 }
 
 export async function changeStatus(orderId: string, next: string, userId: string, note = '') {
@@ -340,6 +365,9 @@ export async function recordIdCheck(orderId: string, result: 'gecontroleerd' | '
           key: `idcheck:${orderId}`, createdBy: userId, allowNegativeBalance: true });
       }
       await c.query(`update orders set points_to_earn = greatest(0, points_to_earn - $2) where id = $1`, [orderId, r.pts]);
+      // The 18+ items go back to the shop.
+      await stockContext(c, 'retour', orderId, userId);
+      await restockLines(c, orderId, 'age_restricted');
     }
     await logEvent(c, o.customer_id, 'bestelling', `${o.number}: ${note}${refunded ? ` — ${euro(refunded)} terugbetaald` : ''}`, { orderId });
     return { refunded };
@@ -386,7 +414,7 @@ export async function cancelOrder(orderId: string, reason: string, userId: strin
 }
 
 /** Refund (part of) an order, e.g. after a complaint. Earned points are taken back pro rata. */
-export async function refundOrder(orderId: string, amountCents: number, reason: string, userId: string) {
+export async function refundOrder(orderId: string, amountCents: number, reason: string, userId: string, restock = false) {
   return tx(async (c) => {
     const o = await one<any>(`select * from orders where id = $1 for update`, [orderId], c);
     if (!o) throw notFound();
@@ -408,8 +436,14 @@ export async function refundOrder(orderId: string, amountCents: number, reason: 
           key: `refund:${pay.id}:${pay.refunded_cents + amountCents}`, createdBy: userId, allowNegativeBalance: true });
       }
     }
-    await logEvent(c, o.customer_id, 'betaling', `${euro(amountCents)} terugbetaald voor ${o.number}: ${reason}`, { orderId });
-    return { refunded: amountCents, pointsReversed: pointsTaken };
+    let restocked = 0;
+    if (restock) {
+      // Returned goods: put the order's items back into stock (each line at most once).
+      await stockContext(c, 'retour', orderId, userId);
+      restocked = await restockLines(c, orderId, 'all');
+    }
+    await logEvent(c, o.customer_id, 'betaling', `${euro(amountCents)} terugbetaald voor ${o.number}: ${reason}${restocked ? ' (producten terug in voorraad)' : ''}`, { orderId });
+    return { refunded: amountCents, pointsReversed: pointsTaken, restocked };
   });
 }
 

@@ -4,7 +4,7 @@ import { Link, Navigate, NavLink, Route, Routes, useLocation } from 'react-route
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useLogout, useMe } from '../lib/store';
-import { Icon, Logo, PageLoader } from '../components/ui';
+import { DragonIcon, Icon, Logo, PageLoader } from '../components/ui';
 import Dashboard from './Dashboard';
 import { OrderDetail, Orders } from './Orders';
 import { Categories, ProductEdit, Products } from './Products';
@@ -13,6 +13,7 @@ import { Emails, Loyalty, Promotions } from './Marketing';
 import { DeliverySettings, SiteContent, StoreSettings, Staff } from './Settings';
 import { Support, SupportDetail } from './Support';
 import HomepageAdmin from './Homepage';
+import { Analytics } from './Analytics';
 
 export default function Admin() {
   const { me, loading } = useMe();
@@ -36,6 +37,7 @@ export default function Admin() {
   const isAdmin = me.role === 'admin';
   const items = [
     { to: '/beheer', l: 'Dashboard', i: <Icon.Sparkle size={18} />, end: true },
+    ...(isAdmin ? [{ to: '/beheer/analytics', l: 'Website Analytics', i: <Icon.Bolt size={18} /> }] : []),
     { to: '/beheer/bestellingen', l: 'Bestellingen', i: <Icon.Truck size={18} />, n: counts.data?.newOrders },
     { to: '/beheer/producten', l: 'Producten', i: <Icon.Cart size={18} /> },
     { to: '/beheer/categorieen', l: 'Categorieën', i: <Icon.Menu size={18} /> },
@@ -70,13 +72,14 @@ export default function Admin() {
       </aside>
       <div className="min-w-0">
         <div className="lg:hidden sticky top-0 z-30 flex items-center justify-between bg-nacht px-4 h-14 text-white">
-          <button onClick={() => setNav(true)} aria-label="Menu"><Icon.Menu /></button><Logo light small /><ThemeToggle className="size-10 w-10 h-10" />
+          <button onClick={() => setNav(true)} aria-label="Menu"><Icon.Menu /></button><Link to="/beheer" className="inline-flex items-center gap-2 font-bold"><DragonIcon size={46} color="#FFFFFF" title="Nachtdraken" /> Beheer</Link><ThemeToggle className="size-10 w-10 h-10" />
         </div>
         <main className="p-4 sm:p-6 lg:p-8 max-w-[1400px]">
           <Routes>
             <Route index element={<Dashboard />} />
             <Route path="bestellingen" element={<Orders />} />
             <Route path="bestellingen/:id" element={<OrderDetail isAdmin={isAdmin} />} />
+            <Route path="analytics" element={isAdmin ? <Analytics /> : <p className="card p-6">Alleen beheerders kunnen Website Analytics bekijken.</p>} />
             <Route path="producten" element={<Products isAdmin={isAdmin} />} />
             <Route path="producten/:id" element={<ProductEdit isAdmin={isAdmin} />} />
             <Route path="categorieen" element={<Categories isAdmin={isAdmin} />} />

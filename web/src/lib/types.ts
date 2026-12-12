@@ -5,6 +5,7 @@ export interface Product {
   depositCents: number; unitLabel: string; unitPriceLabel: string; points: number; imageUrl: string | null;
   imageCredit: string | null; imageSourceUrl: string | null; imageLicense: string | null;
   available: boolean; unavailableReason: string | null; lowStock: number | null; maxQty: number;
+  stockStatus?: 'op_voorraad' | 'bijna_uitverkocht' | 'uitverkocht' | 'niet_beschikbaar';
   ageRestricted: boolean; isBundle: boolean; isNew: boolean; featured: boolean; tags: string[];
 }
 

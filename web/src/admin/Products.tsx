@@ -23,12 +23,12 @@ export function Products({ isAdmin }: { isAdmin: boolean }) {
         <div className="flex flex-wrap gap-2 mb-4">
           <input className="input input-sm max-w-xs" placeholder="Zoek product…" value={term} onChange={(e) => setTerm(e.target.value)} />
           <select className="input input-sm w-auto" value={cat} onChange={(e) => setCat(e.target.value)}><option value="">Alle categorieën</option>{cats.data?.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>
-          {[['', 'Alles'], ['promo', 'In de aanbieding'], ['bundles', 'Pakketten'], ['unavailable', 'Niet beschikbaar'], ['lowstock', 'Lage voorraad'], ['nophoto', 'Zonder foto']].map(([v, l]) => <button key={v} className={`chip ${filter === v ? 'chip-active' : ''}`} onClick={() => setFilter(v)}>{l}</button>)}
+          {[['', 'Alles'], ['promo', 'In de aanbieding'], ['bundles', 'Pakketten'], ['soldout', 'Uitverkocht'], ['lowstock', 'Bijna uitverkocht'], ['unavailable', 'Niet beschikbaar'], ['nophoto', 'Zonder foto']].map(([v, l]) => <button key={v} className={`chip ${filter === v ? 'chip-active' : ''}`} onClick={() => setFilter(v)}>{l}</button>)}
         </div>
         {isLoading ? <PageLoader /> : (
           <div className="overflow-x-auto -mx-4">
             <table className="w-full text-sm">
-              <thead><tr className="text-left text-grijs border-b border-lijn"><th className="px-4 py-2">Product</th><th className="px-4">Categorie</th><th className="px-4 text-right">Prijs</th><th className="px-4 text-right">Punten</th><th className="px-4">Voorraad</th><th className="px-4">Online</th><th className="px-4" /></tr></thead>
+              <thead><tr className="text-left text-grijs border-b border-lijn"><th className="px-4 py-2">Product</th><th className="px-4">Categorie</th><th className="px-4 text-right">Prijs</th><th className="px-4 text-right">Punten</th><th className="px-4">Status</th><th className="px-4">Voorraad</th><th className="px-4">Online</th><th className="px-4" /></tr></thead>
               <tbody className="divide-y divide-lijn">
                 {data?.products.map((p) => (
                   <tr key={p.id} className="hover:bg-maan">
@@ -36,7 +36,8 @@ export function Products({ isAdmin }: { isAdmin: boolean }) {
                     <td className="px-4 text-grijs">{p.categoryName ?? '—'}</td>
                     <td className="px-4 text-right tabular-nums whitespace-nowrap">{p.promo ? <><span className="text-vuur font-semibold">{euro(p.effectivePriceCents)}</span> <s className="text-grijs">{euro(p.priceCents)}</s></> : euro(p.priceCents)}{p.raw.promo_price_cents != null && !p.promo && <span className="block text-xs text-grijs">actie gepland</span>}</td>
                     <td className="px-4 text-right">{p.points}</td>
-                    <td className="px-4"><StockCell p={p} onSave={(stock) => patch.mutate({ id: p.id, body: { stock } })} /></td>
+                    <td className="px-4"><StockBadge status={p.raw.stock_status} /></td>
+                    <td className="px-4"><div className="flex items-center gap-1.5"><StockCell p={p} onSave={(stock) => patch.mutate({ id: p.id, body: { stock } })} /><Replenish onAdd={(n) => patch.mutate({ id: p.id, body: { addStock: n } })} /></div></td>
                     <td className="px-4"><Toggle checked={p.raw.available} onChange={(v) => patch.mutate({ id: p.id, body: { available: v } })} /></td>
                     <td className="px-4 text-right"><Link to={`/beheer/producten/${p.id}`} className="btn-ghost btn-sm h-8">Bewerken</Link></td>
                   </tr>
@@ -52,16 +53,42 @@ export function Products({ isAdmin }: { isAdmin: boolean }) {
   );
 }
 
+export const STOCK_LABELS: Record<string, [string, string]> = {
+  op_voorraad: ['Op voorraad', 'bg-groen-soft text-groen'],
+  bijna_uitverkocht: ['Bijna uitverkocht', 'bg-gloed-soft text-gloed-inkt'],
+  uitverkocht: ['Uitverkocht', 'bg-rood-soft text-rood'],
+  niet_beschikbaar: ['Niet beschikbaar', 'bg-tegel text-grijs'],
+};
+export function StockBadge({ status }: { status: string }) {
+  const [label, cls] = STOCK_LABELS[status] ?? STOCK_LABELS.op_voorraad;
+  return <span className={`badge whitespace-nowrap ${cls}`}>{label}</span>;
+}
+
+/** "+": add delivered stock on top of the CURRENT stock (orders placed meanwhile are never overwritten). */
+function Replenish({ onAdd }: { onAdd: (n: number) => void }) {
+  const [open, setOpen] = useState(false);
+  const [v, setV] = useState('');
+  if (!open) return <button type="button" className="btn-ghost btn-sm h-8 px-2" title="Voorraad aanvullen" aria-label="Voorraad aanvullen" onClick={() => setOpen(true)}><Icon.Plus size={14} /></button>;
+  const go = () => { const n = Number(v); if (n > 0) onAdd(n); setOpen(false); setV(''); };
+  return (
+    <span className="inline-flex items-center gap-1">
+      <input autoFocus className="input input-sm w-16 h-8" placeholder="+ aantal" aria-label="Aantal erbij" value={v} onChange={(e) => setV(e.target.value.replace(/\D/g, ''))}
+        onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } if (e.key === 'Escape') setOpen(false); }} />
+      <button type="button" className="btn-primary btn-sm h-8 px-2" onClick={go}>Erbij</button>
+    </span>
+  );
+}
+
 function StockCell({ p, onSave }: { p: any; onSave: (v: number | null) => void }) {
   const [v, setV] = useState(p.raw.stock == null ? '' : String(p.raw.stock));
   useEffect(() => setV(p.raw.stock == null ? '' : String(p.raw.stock)), [p.raw.stock]);
   const commit = () => { const n = v.trim() === '' ? null : Math.max(0, Number(v)); if (n !== p.raw.stock && !Number.isNaN(n)) onSave(n); };
-  return <input className={`input input-sm w-20 h-8 ${p.raw.stock != null && p.raw.stock <= 5 ? 'border-vuur' : ''}`} placeholder="∞" aria-label="Voorraad" title="Leeg = voorraad niet bijhouden" value={v} onChange={(e) => setV(e.target.value.replace(/\D/g, ''))} onBlur={commit} onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />;
+  return <input className={`input input-sm w-20 h-8 ${p.raw.stock != null && p.raw.stock <= p.raw.low_stock_threshold ? 'border-vuur' : ''}`} placeholder="∞" aria-label="Voorraad" title="Leeg = voorraad niet bijhouden" value={v} onChange={(e) => setV(e.target.value.replace(/\D/g, ''))} onBlur={commit} onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />;
 }
 
 const EMPTY = {
   name: '', slug: '', description: '', categoryId: null as string | null, priceCents: 0, promoPriceCents: null as number | null, promoStartsAt: null as string | null, promoEndsAt: null as string | null,
-  depositCents: 0, unitLabel: '', unitPriceLabel: '', points: 0, imageUrl: null as string | null, imageCredit: '', imageSourceUrl: '', imageLicense: '', stock: null as number | null, available: true, ageRestricted: false,
+  depositCents: 0, unitLabel: '', unitPriceLabel: '', points: 0, imageUrl: null as string | null, imageCredit: '', imageSourceUrl: '', imageLicense: '', stock: null as number | null, stockBase: null as number | null | undefined, lowStockThreshold: 5, hideWhenSoldOut: false, available: true, ageRestricted: false,
   isBundle: false, featured: false, isNew: false, tags: [] as string[], sort: 0, bundleItems: [] as { productId: string; qty: number }[],
 };
 
@@ -78,7 +105,7 @@ export function ProductEdit({ isAdmin }: { isAdmin: boolean }) {
     if (!data) return;
     const p = data.product;
     setF({ name: p.name, slug: p.slug, description: p.description, categoryId: p.category_id, priceCents: p.price_cents, promoPriceCents: p.promo_price_cents, promoStartsAt: p.promo_starts_at, promoEndsAt: p.promo_ends_at,
-      depositCents: p.deposit_cents, unitLabel: p.unit_label, unitPriceLabel: p.unit_price_label, points: p.points, imageUrl: p.image_url, imageCredit: p.image_credit ?? '', imageSourceUrl: p.image_source_url ?? '', imageLicense: p.image_license ?? '', stock: p.stock, available: p.available, ageRestricted: p.age_restricted,
+      depositCents: p.deposit_cents, unitLabel: p.unit_label, unitPriceLabel: p.unit_price_label, points: p.points, imageUrl: p.image_url, imageCredit: p.image_credit ?? '', imageSourceUrl: p.image_source_url ?? '', imageLicense: p.image_license ?? '', stock: p.stock, stockBase: p.stock, lowStockThreshold: p.low_stock_threshold ?? 5, hideWhenSoldOut: !!p.hide_when_sold_out, available: p.available, ageRestricted: p.age_restricted,
       isBundle: p.is_bundle, featured: p.featured, isNew: p.is_new, tags: p.tags, sort: p.sort, bundleItems: data.bundleItems.map((b: any) => ({ productId: b.product_id, qty: b.qty })) });
     setTags(p.tags.join(', '));
   }, [data]);
@@ -169,9 +196,10 @@ export function ProductEdit({ isAdmin }: { isAdmin: boolean }) {
             </Field>
             {cat?.restriction === 'alcohol' && <p className="text-xs bg-gloed-soft rounded-lg p-2">Alcoholcategorie: dit product is automatisch 18+.</p>}
             {cat?.restriction === 'tobacco' && <p className="text-xs bg-rood-soft rounded-lg p-2">Tabak/e-sigaretten mogen in NL niet online worden verkocht; producten in deze categorie zijn niet bestelbaar.</p>}
-            <Field label="Voorraad" hint="Leeg laten = voorraad niet bijhouden" htmlFor="pst"><input id="pst" className="input input-sm" placeholder="∞" value={f.stock ?? ''} onChange={(e) => set('stock', e.target.value === '' ? null : Math.max(0, Number(e.target.value.replace(/\D/g, ''))))} /></Field>
+          </section>
+          <StockSection f={f} set={set} isNew={isNew} id={id!} movements={data?.movements ?? []} onReplenished={() => refetch()} />
+          <section className="card p-5 space-y-4">
             <div className="space-y-3">
-              <Toggle checked={f.available} onChange={(v) => set('available', v)} label="Online beschikbaar" />
               <Toggle checked={f.ageRestricted} onChange={(v) => set('ageRestricted', v)} label="18+ (leeftijdscontrole)" />
               <Toggle checked={f.featured} onChange={(v) => set('featured', v)} label="Uitgelicht op homepage" />
               <Toggle checked={f.isNew} onChange={(v) => set('isNew', v)} label="Label “Nieuw”" />
@@ -186,6 +214,49 @@ export function ProductEdit({ isAdmin }: { isAdmin: boolean }) {
         </div>
       </div>
     </form>
+  );
+}
+
+const MOVE_LABELS: Record<string, string> = { order: 'Bestelling', order_release: 'Vrijgegeven (geannuleerd/niet betaald)', retour: 'Retour', aangevuld: 'Aangevuld', correctie: 'Correctie', voorraadtelling: 'Voorraadtelling', admin: 'Beheer', 'nieuw product': 'Nieuw product' };
+
+function StockSection({ f, set, isNew, id, movements, onReplenished }: { f: any; set: (k: any, v: any) => void; isNew: boolean; id: string; movements: any[]; onReplenished: () => void }) {
+  const [add, setAdd] = useState('');
+  const replenish = useAction((n: number) => api.patch(`/admin/products/${id}`, { addStock: n }), { ok: 'Voorraad aangevuld', invalidate: [['admin', 'products'], ['products'], ['home'], ['product']], onSuccess: (r) => { set('stock', r.stock); set('stockBase', r.stock); setAdd(''); onReplenished(); } });
+  const tracked = f.stock !== null;
+  const status = !f.available ? 'niet_beschikbaar' : !tracked ? 'op_voorraad' : f.stock <= 0 ? 'uitverkocht' : f.stock <= f.lowStockThreshold ? 'bijna_uitverkocht' : 'op_voorraad';
+  return (
+    <section className="card p-5 space-y-4">
+      <div className="flex items-center justify-between gap-3"><h2 className="font-bold">Voorraad & beschikbaarheid</h2><StockBadge status={status} /></div>
+      <Toggle checked={f.available} onChange={(v) => set('available', v)} label="Online beschikbaar (uit = “Niet beschikbaar”, niet te bestellen)" />
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Huidige voorraad" hint="Leeg = niet bijhouden" htmlFor="pst"><input id="pst" className="input input-sm" inputMode="numeric" placeholder="∞" value={f.stock ?? ''} onChange={(e) => set('stock', e.target.value === '' ? null : Math.max(0, Number(e.target.value.replace(/\D/g, ''))))} /></Field>
+        <Field label="“Bijna uitverkocht” vanaf" hint="Aantal stuks" htmlFor="plt"><input id="plt" className="input input-sm" inputMode="numeric" value={f.lowStockThreshold} onChange={(e) => set('lowStockThreshold', Math.max(0, Number(e.target.value.replace(/\D/g, '') || 0)))} /></Field>
+      </div>
+      {!isNew && (
+        <div className="rounded-2xl bg-maan p-3">
+          <p className="text-sm font-semibold">Levering binnen? Vul aan</p>
+          <p className="text-xs text-grijs">Telt op bij de actuele voorraad, ook als er intussen besteld is. Is het product uitverkocht, dan is het daarna meteen weer te bestellen.</p>
+          <div className="mt-2 flex gap-2">
+            <input className="input input-sm w-28" inputMode="numeric" placeholder="Aantal" aria-label="Aantal aanvullen" value={add} onChange={(e) => setAdd(e.target.value.replace(/\D/g, ''))} />
+            <button type="button" className="btn-dark btn-sm" disabled={!Number(add) || replenish.isPending} onClick={() => replenish.mutate(Number(add))}>{replenish.isPending ? <Spinner /> : <><Icon.Plus size={14} /> Aanvullen</>}</button>
+          </div>
+        </div>
+      )}
+      <Toggle checked={f.hideWhenSoldOut} onChange={(v) => set('hideWhenSoldOut', v)} label="Verbergen in winkel en zoeken zolang uitverkocht" />
+      {!isNew && movements.length > 0 && (
+        <details className="text-sm">
+          <summary className="cursor-pointer font-semibold">Laatste voorraadmutaties</summary>
+          <ul className="mt-2 divide-y divide-lijn">
+            {movements.map((m, i) => (
+              <li key={i} className="flex justify-between gap-2 py-1.5">
+                <span>{MOVE_LABELS[m.reason] ?? m.reason}<span className="block text-xs text-grijs">{new Date(m.created_at).toLocaleString('nl-NL', { dateStyle: 'short', timeStyle: 'short' })}</span></span>
+                <span className="text-right tabular-nums"><span className={m.change > 0 ? 'text-groen font-semibold' : 'text-rood font-semibold'}>{m.change > 0 ? '+' : ''}{m.change}</span><span className="block text-xs text-grijs">→ {m.stock_after ?? '∞'}</span></span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </section>
   );
 }
 

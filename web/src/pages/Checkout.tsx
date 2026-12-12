@@ -7,6 +7,7 @@ import { useCart, useConfig, useDebounced, useLocation2, useMe, useTitle } from 
 import type { CartResponse, Totals } from '../lib/types';
 import { CodeAndReward, TotalsTable } from '../components/CartSummary';
 import { Field, Icon, PageLoader, ProductImage, Spinner } from '../components/ui';
+import { track } from '../lib/analytics';
 
 const METHODS = [
   { v: 'ideal', l: 'iDEAL', d: 'Betaal direct via je eigen bank' },
@@ -36,6 +37,10 @@ export default function Checkout() {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
+
+  // Analytics: one 'checkout started' per visit to this page with a filled cart.
+  const hasItems = (cart?.totals.lines.length ?? 0) > 0;
+  useEffect(() => { if (hasItems) track.checkoutStarted(); }, [hasItems]);
 
   // Prefill from account / saved address / checked location
   useEffect(() => {

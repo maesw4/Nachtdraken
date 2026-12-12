@@ -5,7 +5,7 @@ import { api, ApiError } from '../lib/api';
 import { DAYS, euro } from '../lib/format';
 import { useConfig, useMe, useTitle } from '../lib/store';
 import { DeliveryChecker } from '../components/DeliveryChecker';
-import { Field, Icon, Spinner } from '../components/ui';
+import { DragonIcon, Field, Icon, Spinner } from '../components/ui';
 
 function Page({ title, intro, children }: { title: string; intro?: string; children: React.ReactNode }) {
   useTitle(title);
@@ -144,7 +144,7 @@ export function NotFound() {
   useTitle('Pagina niet gevonden');
   return (
     <div className="container-x py-20 text-center">
-      <p className="text-7xl">🐉</p>
+      <DragonIcon size={240} className="mx-auto text-inkt" />
       <h1 className="mt-4 text-4xl font-extrabold">Deze pagina is opgegeten</h1>
       <p className="text-grijs mt-2">De pagina die je zoekt bestaat niet (meer).</p>
       <div className="mt-6 flex justify-center gap-2"><Link to="/" className="btn-primary">Naar home</Link><Link to="/winkel" className="btn-ghost">Naar de winkel</Link></div>

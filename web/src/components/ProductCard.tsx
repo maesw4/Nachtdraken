@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom';
+import { track } from '../lib/analytics';
 import { euro } from '../lib/format';
 import { useCart, useConfig, useSetQty } from '../lib/store';
 import type { Product } from '../lib/types';
@@ -15,8 +16,16 @@ export function QtyControl({ product, size = 'md', full = false }: { product: Pr
   const { data: cfg } = useConfig();
   const closed = cfg && !cfg.opening.open;
   const h = size === 'lg' ? 'h-12' : 'h-10';
+  // On a compact card the "Uitverkocht"/"Niet beschikbaar" badge over the photo says it already; no add button.
+  if (!product.available && !full && (product.stockStatus === 'uitverkocht' || product.stockStatus === 'niet_beschikbaar')) return null;
   if (!product.available) {
-    return <span className={`inline-flex ${h} items-center rounded-full bg-tegel px-3 text-xs font-semibold text-grijs ${full ? 'w-full justify-center' : ''}`}>{product.unavailableReason}</span>;
+    // Not orderable: a disabled control, so nothing can be added (the server refuses it as well).
+    return (
+      <button type="button" disabled aria-disabled="true" onClick={(e) => e.preventDefault()}
+        className={`inline-flex ${h} items-center rounded-full bg-tegel px-3 text-xs font-semibold text-grijs cursor-not-allowed ${full ? 'w-full justify-center text-sm' : ''}`}>
+        {product.unavailableReason ?? 'Niet beschikbaar'}
+      </button>
+    );
   }
   if (qty === 0) {
     return (
@@ -57,11 +66,26 @@ export function Price({ p, large = false }: { p: Product; large?: boolean }) {
   );
 }
 
+/** Where on the site a product card was clicked (analytics): home, winkel, zoeken, collectie, product, … */
+const listName = () => location.pathname.split('/')[1] || 'home';
+
+export function SoldOutBadge({ p, large = false }: { p: Product; large?: boolean }) {
+  if (p.available || (p.stockStatus !== 'uitverkocht' && p.stockStatus !== 'niet_beschikbaar')) return null;
+  return (
+    <span className="pointer-events-none absolute inset-0 grid place-items-center">
+      <span className={`rounded-full bg-nacht/85 text-white font-extrabold uppercase tracking-wide shadow-sm backdrop-blur-sm ${large ? 'px-5 py-2 text-base' : 'px-3 py-1 text-[11px]'}`}>
+        {p.stockStatus === 'uitverkocht' ? 'Uitverkocht' : 'Niet beschikbaar'}
+      </span>
+    </span>
+  );
+}
+
 export function ProductCard({ p }: { p: Product }) {
   return (
-    <Link to={`/product/${p.slug}`} className="group relative flex flex-col rounded-[20px] transition">
+    <Link to={`/product/${p.slug}`} onClick={() => track.productClick(p.id, listName())} className="group relative flex flex-col rounded-[20px] transition">
       <div className="relative">
         <ProductImage src={p.imageUrl} alt={p.name} className="rounded-[20px]" imgClassName={`group-hover:scale-[1.05] ${!p.available ? 'opacity-50 grayscale' : ''}`} />
+        <SoldOutBadge p={p} />
         <div className="absolute left-2 top-2 flex flex-col items-start gap-1">
           {p.promo && <span className="badge bg-vuur text-white">−{p.discountPercent}%</span>}
           {p.isNew && <span className="badge bg-nacht text-white">Nieuw</span>}

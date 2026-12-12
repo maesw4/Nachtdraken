@@ -11,14 +11,14 @@ export interface CollectionTile { id: string; slug: string; title: string; subti
 
 // Campaign colours. Banners are coloured "posters" that look the same in light and dark mode.
 const THEMES: Record<string, { bg: string; fg: string; sub: string; cta: string; glow: string }> = {
-  vuur: { bg: '#FF5A1F', fg: '#FFFFFF', sub: 'rgb(255 255 255 / .86)', cta: 'bg-white text-[#12122b]', glow: 'rgb(255 216 77 / .55)' },
+  vuur: { bg: '#E43B24', fg: '#FFFFFF', sub: 'rgb(255 255 255 / .86)', cta: 'bg-white text-[#12122b]', glow: 'rgb(255 216 77 / .55)' },
   paars: { bg: '#4B2FC4', fg: '#FFFFFF', sub: 'rgb(255 255 255 / .82)', cta: 'bg-[#FFD84D] text-[#12122b]', glow: 'rgb(255 120 220 / .45)' },
   lucht: { bg: '#A9D8FF', fg: '#12122B', sub: 'rgb(18 18 43 / .75)', cta: 'bg-[#12122b] text-white', glow: 'rgb(255 255 255 / .8)' },
   mint: { bg: '#A6EDBE', fg: '#12122B', sub: 'rgb(18 18 43 / .75)', cta: 'bg-[#12122b] text-white', glow: 'rgb(255 255 255 / .8)' },
   gloed: { bg: '#FFD84D', fg: '#12122B', sub: 'rgb(18 18 43 / .75)', cta: 'bg-[#12122b] text-white', glow: 'rgb(255 255 255 / .75)' },
   bes: { bg: '#FF8DB0', fg: '#12122B', sub: 'rgb(18 18 43 / .75)', cta: 'bg-[#12122b] text-white', glow: 'rgb(255 255 255 / .7)' },
-  nacht: { bg: '#1E1E48', fg: '#FFFFFF', sub: 'rgb(255 255 255 / .75)', cta: 'bg-[#FF5A1F] text-white', glow: 'rgb(255 90 31 / .45)' },
-  maan: { bg: '#F4F1EA', fg: '#12122B', sub: 'rgb(18 18 43 / .7)', cta: 'bg-[#FF5A1F] text-white', glow: 'rgb(255 255 255 / .9)' },
+  nacht: { bg: '#1E1E48', fg: '#FFFFFF', sub: 'rgb(255 255 255 / .75)', cta: 'bg-[#E43B24] text-white', glow: 'rgb(228 59 36 / .45)' },
+  maan: { bg: '#F4F1EA', fg: '#12122B', sub: 'rgb(18 18 43 / .7)', cta: 'bg-[#E43B24] text-white', glow: 'rgb(255 255 255 / .9)' },
 };
 
 /** Up to four cut-out packshots arranged like a shop-window display. */

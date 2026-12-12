@@ -43,7 +43,7 @@
 :root, .light {
   color-scheme: light;
   --nd-nacht: #12122b; --nd-nacht-2: #1d1d42; --nd-nacht-3: #2a2a5a;
-  --nd-vuur: #ff5a1f; --nd-vuur-dark: #e5470f; --nd-vuur-soft: #ffe6dc;
+  --nd-vuur: #e43b24; --nd-vuur-dark: #c92f1a; --nd-vuur-soft: #fde3de;
   --nd-gloed-soft: #fff6cf; --nd-gloed-inkt: #7a5d00;
   --nd-maan: #f7f5f0; --nd-sectie: #efece5; --nd-kaart: #ffffff; --nd-veld: #ffffff; --nd-foto: #f3f2ee;
   --nd-tegel: #efece5; --nd-lijn: #e4e0d6; --nd-inkt: #12122b; --nd-grijs: #5b5b70;
@@ -55,7 +55,7 @@
 .dark {
   color-scheme: dark;
   --nd-nacht: #181818; --nd-nacht-2: #242424; --nd-nacht-3: #2e2e2e;
-  --nd-vuur: #ff6a2b; --nd-vuur-dark: #ff8248; --nd-vuur-soft: #3a1f14;
+  --nd-vuur: #ef4a30; --nd-vuur-dark: #ff6449; --nd-vuur-soft: #3a1a14;
   --nd-gloed-soft: #2e2710; --nd-gloed-inkt: #ffd84d;
   --nd-maan: #101010; --nd-sectie: #181818; --nd-kaart: #202020; --nd-veld: #181818; --nd-foto: #2a2a2a;
   --nd-tegel: #2a2a2a; --nd-lijn: #303030; --nd-inkt: #ffffff; --nd-grijs: #a1a1a1;
@@ -116,3 +116,7 @@
 .animate-slide-up { animation: slide-up .25s ease-out; }
 @keyframes fade-in { from { opacity: 0 } to { opacity: 1 } }
 .animate-fade-in { animation: fade-in .2s ease-out; }
+
+/* Website Analytics chart series (validated categorical palette: blue / orange / aqua, light + dark). */
+:root { --viz-1: #257de0; --viz-2: #f47230; --viz-3: #00b894; }
+.dark { --viz-1: #338ced; --viz-2: #e76624; --viz-3: #00a888; }

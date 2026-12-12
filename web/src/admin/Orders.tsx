@@ -109,13 +109,13 @@ export function OrderDetail({ isAdmin }: { isAdmin: boolean }) {
   const { data, isLoading } = useQuery({ queryKey: ['admin', 'order', id], queryFn: () => api.get<any>(`/admin/orders/${id}`), refetchInterval: 20_000 });
   const [note, setNote] = useState('');
   const [cancel, setCancel] = useState({ open: false, reason: '' });
-  const [refund, setRefund] = useState<{ open: boolean; amount: number | null; reason: string }>({ open: false, amount: null, reason: '' });
+  const [refund, setRefund] = useState<{ open: boolean; amount: number | null; reason: string; restock?: boolean }>({ open: false, amount: null, reason: '' });
   const inv = [['admin']];
   const status = useAction((s: string) => api.post(`/admin/orders/${data.order.id}/status`, { status: s }), { ok: 'Status bijgewerkt', invalidate: inv });
   const idCheck = useAction((r: string) => api.post(`/admin/orders/${data.order.id}/id-check`, { result: r }), { ok: 'ID-controle vastgelegd', invalidate: inv });
   const addNote = useAction(() => api.post(`/admin/orders/${data.order.id}/notes`, { body: note }), { ok: 'Notitie toegevoegd', invalidate: inv, onSuccess: () => setNote('') });
   const doCancel = useAction(() => api.post(`/admin/orders/${data.order.id}/cancel`, { reason: cancel.reason }), { ok: 'Bestelling geannuleerd', invalidate: inv, onSuccess: () => setCancel({ open: false, reason: '' }) });
-  const doRefund = useAction(() => api.post(`/admin/orders/${data.order.id}/refund`, { amountCents: refund.amount, reason: refund.reason }), { ok: 'Terugbetaling verwerkt', invalidate: inv, onSuccess: () => setRefund({ open: false, amount: null, reason: '' }) });
+  const doRefund = useAction(() => api.post(`/admin/orders/${data.order.id}/refund`, { amountCents: refund.amount, reason: refund.reason, restock: !!refund.restock }), { ok: 'Terugbetaling verwerkt', invalidate: inv, onSuccess: () => setRefund({ open: false, amount: null, reason: '' }) });
   if (isLoading || !data) return <PageLoader />;
   const o = data.order;
   const pay = data.payments.at(-1);
@@ -224,6 +224,8 @@ export function OrderDetail({ isAdmin }: { isAdmin: boolean }) {
         <div className="space-y-3">
           <Field label="Bedrag" htmlFor="ra"><MoneyInput id="ra" value={refund.amount} onChange={(c) => setRefund({ ...refund, amount: c })} /></Field>
           <Field label="Reden" htmlFor="rr"><input id="rr" className="input" value={refund.reason} onChange={(e) => setRefund({ ...refund, reason: e.target.value })} placeholder="Bijv. product beschadigd geleverd" /></Field>
+          <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-0.5 size-4 accent-vuur" checked={!!refund.restock} onChange={(e) => setRefund({ ...refund, restock: e.target.checked })} />
+            <span>Producten zijn terug in de winkel: zet ze weer in de voorraad<span className="block text-xs text-grijs">Alleen aanvinken als de producten onbeschadigd terug zijn. Elke orderregel wordt maar één keer teruggeboekt.</span></span></label>
         </div>
         <button className="btn-danger w-full mt-4" disabled={!refund.amount || refund.amount > refundable || refund.reason.trim().length < 3 || doRefund.isPending} onClick={() => doRefund.mutate(undefined)}>{doRefund.isPending ? <Spinner /> : `${euro(refund.amount ?? 0)} terugbetalen`}</button>
       </Modal>

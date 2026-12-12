@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../lib/api';
 import { euro, fromCents, toCents, dateTime } from '../lib/format';
@@ -42,12 +42,15 @@ export function Toggle({ checked, onChange, label }: { checked: boolean; onChang
 
 export function MoneyInput({ value, onChange, id, allowEmpty = false }: { value: number | null; onChange: (c: number | null) => void; id?: string; allowEmpty?: boolean }) {
   const [txt, setTxt] = useState(fromCents(value));
+  const [focused, setFocused] = useState(false);
+  // Follow the value when it changes from outside (e.g. the product finished loading), but never while typing.
+  useEffect(() => { if (!focused) setTxt(fromCents(value)); }, [value, focused]);
   return (
     <div className="relative">
       <span className="absolute left-3 top-1/2 -translate-y-1/2 text-grijs">€</span>
       <input id={id} className="input input-sm pl-7 tabular-nums" inputMode="decimal" value={txt} placeholder={allowEmpty ? 'geen' : '0,00'}
         onChange={(e) => { setTxt(e.target.value); const c = toCents(e.target.value); if (e.target.value.trim() === '' && allowEmpty) onChange(null); else if (!Number.isNaN(c)) onChange(c); }}
-        onBlur={() => setTxt(fromCents(value))} />
+        onFocus={() => setFocused(true)} onBlur={() => { setFocused(false); setTxt(fromCents(value)); }} />
     </div>
   );
 }

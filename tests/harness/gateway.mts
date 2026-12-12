@@ -25,6 +25,7 @@ const DB_URL = process.env.HARNESS_DB_URL ?? 'postgres://nachtdraken:nachtdraken
 const JWT_SECRET = 'harness-jwt-secret-not-for-production';
 const STORAGE_DIR = path.join(root, '.data/harness-storage');
 export const AUTOCONFIRM = process.env.HARNESS_AUTOCONFIRM === '1';
+const EMAIL_LIMIT = Number(process.env.HARNESS_EMAIL_LIMIT ?? 0);
 
 // ───────── JWT (HS256) ─────────
 const b64u = (b: Buffer | string) => Buffer.from(b).toString('base64url');
@@ -97,7 +98,10 @@ function userJson(u: any) {
   return {
     id: u.id, aud: 'authenticated', role: 'authenticated', email: u.email, email_confirmed_at: u.email_confirmed_at,
     confirmed_at: u.email_confirmed_at, app_metadata: { provider: 'email', providers: ['email'], ...(u.raw_app_meta_data ?? {}) },
-    user_metadata: u.raw_user_meta_data ?? {}, identities: [], created_at: u.created_at, updated_at: u.updated_at, is_anonymous: false,
+    user_metadata: u.raw_user_meta_data ?? {},
+    // Like Supabase: a real user has its e-mail identity (the obfuscated answer for an existing address has none).
+    identities: [{ identity_id: u.id, id: u.id, user_id: u.id, provider: 'email', identity_data: { email: u.email, sub: u.id }, created_at: u.created_at }],
+    created_at: u.created_at, updated_at: u.updated_at, is_anonymous: false,
   };
 }
 async function session(u: any) {
@@ -129,6 +133,10 @@ async function auth(req: http.IncomingMessage, res: http.ServerResponse, u: URL,
       // Like Supabase with e-mail confirmation on: an obfuscated user, no error (no account enumeration).
       if (!AUTOCONFIRM) return send(res, 200, { ...userJson({ ...exists, id: crypto.randomUUID() }), identities: [] });
       return authErr(res, 422, 'user_already_exists', 'User already registered');
+    }
+    // HARNESS_EMAIL_LIMIT=n imitates Supabase's built-in mail server: at most n auth e-mails per hour, then 429.
+    if (!AUTOCONFIRM && EMAIL_LIMIT && mailbox.filter((m) => Date.now() - m.at < 3600_000).length >= EMAIL_LIMIT) {
+      return authErr(res, 429, 'over_email_send_rate_limit', 'email rate limit exceeded');
     }
     const row = (await pool.query(`insert into auth.users (email, encrypted_password, raw_user_meta_data, raw_app_meta_data, email_confirmed_at)
                                    values ($1,$2,$3,'{"provider":"email"}',$4) returning *`,

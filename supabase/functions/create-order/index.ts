@@ -42,8 +42,12 @@ app.post('/', async (c) => {
   const user = c.get('user');
   const cart = await getCart(c, false);
   if (!cart) throw badRequest('Je winkelmandje is leeg.');
+  // Anonymous analytics session (sent only when the visitor accepted analytics). Used for the order funnel; cleared
+  // from the order as soon as the payment outcome is known.
+  const sess = (c.req.header('x-nd-session') ?? '').trim().toLowerCase();
   const res = await createOrder({
     cartId: cart.id, user, ...b, code: cart.discount_code, redemptionId: user ? cart.redemption_id : null, idempotencyKey: key || null,
+    analyticsSession: /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(sess) ? sess : null,
   });
   return c.json(res);
 });

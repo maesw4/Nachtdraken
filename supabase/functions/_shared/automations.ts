@@ -78,4 +78,8 @@ export async function cleanup() {
   await q(`delete from rate_limits where created_at < now() - interval '1 day'`);
   await q(`delete from shopping_carts where updated_at < now() - interval '60 days' and converted_order_id is null`);
   await q(`delete from payment_webhook_events where received_at < now() - interval '180 days'`);
+  // Analytics retention: anonymous sessions/events are kept 13 months (see privacy statement). The order → analytics
+  // session link is only kept until the payment outcome; drop leftovers of orders that never got one.
+  await q(`delete from analytics_sessions where started_at < now() - interval '13 months'`);
+  await q(`update orders set analytics_session = null where analytics_session is not null and created_at < now() - interval '2 days'`);
 }

@@ -20,7 +20,7 @@ function allowedOrigin(origin: string | undefined) {
   const o = origin.replace(/\/$/, '');
   return o === env.siteUrl || env.allowedOrigins.includes(o) ? o : null;
 }
-const corsHeaders = 'authorization, x-client-info, apikey, content-type, x-cart-token, x-idempotency-key';
+const corsHeaders = 'authorization, x-client-info, apikey, content-type, x-cart-token, x-idempotency-key, x-nd-session';
 
 export const cors: MiddlewareHandler = async (c, next) => {
   const origin = allowedOrigin(c.req.header('origin'));

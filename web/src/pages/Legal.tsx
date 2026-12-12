@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useConfig, useTitle } from '../lib/store';
 import { ProductImage } from '../components/ui';
+import { openConsent } from '../components/Consent';
 
 function LegalPage({ title, updated, children }: { title: string; updated: string; children: React.ReactNode }) {
   useTitle(title);
@@ -29,7 +30,7 @@ function useCompany() {
 export function Privacy() {
   const c = useCompany();
   return (
-    <LegalPage title="Privacybeleid" updated="8 december 2026">
+    <LegalPage title="Privacybeleid" updated="12 december 2026">
       <p>{c.name} ({c.address}, KvK {c.kvk}) is verantwoordelijk voor de verwerking van je persoonsgegevens zoals beschreven in dit privacybeleid. Vragen? Mail naar <a className="underline" href={`mailto:${c.email}`}>{c.email}</a>.</p>
       <h2>Welke gegevens verwerken we en waarom?</h2>
       <ul>
@@ -40,11 +41,21 @@ export function Privacy() {
         <li><strong>Klantenservice</strong> — je berichten en onze antwoorden, gekoppeld aan je bestelling als je die noemt.</li>
         <li><strong>Marketing-e-mail</strong> — alleen als je daar toestemming voor geeft. Je kunt je via elke mail of in je account afmelden.</li>
         <li><strong>Locatie</strong> — als je “Gebruik mijn locatie” kiest, gebruiken we je locatie eenmalig om je adres op te zoeken. We bewaren de locatie niet.</li>
+        <li><strong>Websitestatistieken</strong> — alleen als je in de cookiemelding op “Accepteren” klikt. Zie hieronder.</li>
+      </ul>
+      <h2>Websitestatistieken (analytics)</h2>
+      <p>Om de winkel te verbeteren willen we weten hoe de website gebruikt wordt: hoeveel bezoekers er zijn, welke pagina’s en producten bekeken worden, hoe lang bezoekers actief zijn en waar mensen afhaken bij het bestellen. Dat meten we <strong>alleen met je toestemming</strong> (grondslag: toestemming, art. 6 lid 1 sub a AVG). Je kunt je keuze altijd wijzigen via “Cookie-instellingen” onderaan elke pagina; intrekken werkt direct voor de toekomst.</p>
+      <ul>
+        <li><strong>Wat we vastleggen:</strong> een willekeurig sessienummer en een willekeurig bezoekersnummer (in je browser opgeslagen), het type apparaat (mobiel, tablet of desktop, afgeleid van de schermbreedte), de bezochte pagina’s (zonder zoektermen of andere gegevens uit het webadres), bekeken en aangeklikte producten, wat je in je mandje legt of eruit haalt, of je begint met afrekenen, de naam van de website waar je vandaan kwam (bijv. google.com) en hoe lang je de pagina actief gebruikt.</li>
+        <li><strong>Wat we níet vastleggen:</strong> je naam, e-mailadres, telefoonnummer, adres, account, IP-adres of zoektermen. Statistieken worden niet aan je account of klantgegevens gekoppeld. Of een bezoek tot een bestelling leidde, registreert onze server zelf na een geslaagde betaling, zonder het bestelnummer of je gegevens in de statistieken op te slaan.</li>
+        <li><strong>Waar:</strong> in onze eigen database bij Supabase (EU). Daarnaast gebruiken we Vercel Web Analytics voor geanonimiseerde paginabezoeken. Dat werkt zonder cookies en slaat geen IP-adressen op; Vercel is onze hostingpartij en verwerker.</li>
+        <li><strong>Hoe lang:</strong> 13 maanden, daarna automatisch verwijderd.</li>
+        <li><strong>Wie kan erbij:</strong> alleen beheerders van Nachtdraken, en alleen als totalen in het beheerdashboard.</li>
       </ul>
       <h2>Met wie delen we gegevens?</h2>
       <p>Alleen met partijen die we nodig hebben: onze betaalprovider (Mollie), onze e-maildienst en onze hostingpartij. Met hen hebben we verwerkersovereenkomsten. Adressen worden opgezocht via de openbare PDOK Locatieserver van de Nederlandse overheid. We verkopen je gegevens nooit.</p>
       <h2>Hoe lang bewaren we gegevens?</h2>
-      <p>Bestel- en betaalgegevens bewaren we 7 jaar (fiscale bewaarplicht). Accountgegevens tot je je account verwijdert. Berichten aan de klantenservice 2 jaar. Niet-afgeronde winkelmandjes maximaal 60 dagen.</p>
+      <p>Bestel- en betaalgegevens bewaren we 7 jaar (fiscale bewaarplicht). Accountgegevens tot je je account verwijdert. Berichten aan de klantenservice 2 jaar. Niet-afgeronde winkelmandjes maximaal 60 dagen. Anonieme websitestatistieken 13 maanden.</p>
       <h2>Je rechten</h2>
       <p>Je hebt recht op inzage, correctie, verwijdering, beperking, overdraagbaarheid en bezwaar. In je account kun je je gegevens downloaden en je account verwijderen. Je kunt ook een klacht indienen bij de Autoriteit Persoonsgegevens.</p>
       <h2>Cookies</h2>
@@ -55,13 +66,24 @@ export function Privacy() {
 
 export function Cookies() {
   return (
-    <LegalPage title="Cookiebeleid" updated="8 december 2026">
-      <p>We gebruiken alleen cookies en lokale opslag die nodig zijn om de website te laten werken. We gebruiken <strong>geen</strong> tracking-, advertentie- of analysecookies. Daarom vragen we je ook niet om toestemming.</p>
+    <LegalPage title="Cookiebeleid" updated="12 december 2026">
+      <p>We gebruiken geen advertentie- of trackingcookies van derden. We gebruiken lokale opslag in je browser (vergelijkbaar met cookies) voor twee doelen.</p>
+      <h2>Noodzakelijk (altijd aan)</h2>
       <ul>
-        <li><code>nd_sess</code> — houdt je ingelogd (30 dagen).</li>
+        <li><code>nd_auth</code> — houdt je ingelogd.</li>
         <li><code>nd_cart</code> — onthoudt je winkelmandje (60 dagen).</li>
-        <li><code>nd_locatie</code> (lokale opslag) — onthoudt het adres waarvoor je de bezorging hebt gecontroleerd. Je kunt dit wissen met “Ander adres”.</li>
+        <li><code>nd_locatie</code> — onthoudt het adres waarvoor je de bezorging hebt gecontroleerd. Je kunt dit wissen met “Ander adres”.</li>
+        <li><code>nd_thema</code> — onthoudt of je de lichte of donkere weergave gebruikt.</li>
+        <li><code>nd_consent</code> — onthoudt je keuze in de cookiemelding.</li>
       </ul>
+      <h2>Statistieken (alleen na “Accepteren”)</h2>
+      <ul>
+        <li><code>nd_as</code> — willekeurig sessienummer; verloopt na 30 minuten zonder activiteit.</li>
+        <li><code>nd_vid</code> — willekeurig bezoekersnummer, om unieke en terugkerende bezoekers te kunnen schatten.</li>
+        <li>Vercel Web Analytics — telt paginabezoeken zonder cookies en zonder IP-adressen op te slaan.</li>
+      </ul>
+      <p>Kies je “Alleen noodzakelijk”, dan meten we niets en worden <code>nd_as</code> en <code>nd_vid</code> verwijderd. Wat we precies vastleggen staat in ons <Link to="/privacy" className="underline">privacybeleid</Link>.</p>
+      <p><button type="button" className="btn-ghost btn-sm" onClick={openConsent}>Cookie-instellingen wijzigen</button></p>
       <p>Lettertypen worden vanaf onze eigen server geladen; er gaan geen gegevens naar externe partijen zoals Google Fonts.</p>
     </LegalPage>
   );

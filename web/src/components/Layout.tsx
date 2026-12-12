@@ -7,6 +7,7 @@ import { DAYS, euro } from '../lib/format';
 import { useCart, useConfig, useDebounced, useLocation2, useMe } from '../lib/store';
 import type { Product } from '../lib/types';
 import { Icon, Logo, ProductImage } from './ui';
+import { AnalyticsAndConsent, openConsent } from './Consent';
 
 export function OpenStatus({ compact = false }: { compact?: boolean }) {
   const { data } = useConfig();
@@ -241,6 +242,7 @@ function Footer() {
             <Link to="/voorwaarden" className="hover:text-white">Algemene voorwaarden</Link>
             <Link to="/privacy" className="hover:text-white">Privacy</Link>
             <Link to="/cookies" className="hover:text-white">Cookies</Link>
+            <button type="button" onClick={openConsent} className="hover:text-white">Cookie-instellingen</button>
             <Link to="/beeldverantwoording" className="hover:text-white">Beeldverantwoording</Link>
           </span>
         </div>
@@ -262,6 +264,7 @@ export function SiteLayout() {
       <Footer />
       <StickyCartBar />
       <BottomNav />
+      <AnalyticsAndConsent />
     </div>
   );
 }

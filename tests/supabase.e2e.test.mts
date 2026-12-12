@@ -639,3 +639,192 @@ test('security: CORS allowlist, no stack traces, validation messages in Dutch', 
   const forged = await call({ sb: client(), token: gw.signJwt({ sub: crypto.randomUUID(), role: 'authenticated' }).replace(/.$/, 'x') }, 'GET', 'admin-management/dashboard');
   assert.equal(forged.status, 401, 'tampered token rejected');
 });
+
+// ═════════════ Inventory: statuses, overselling, restocking ═════════════
+const guest = (): Actor => ({ sb: client() });
+const fillerSlug = () => Object.keys(products).find((s) => products[s].stock == null && products[s].price_cents >= 150 && !/bier|wijn|alcohol/.test(s))!;
+async function productDto(slug: string) { return (await client().rpc('get_product', { p_slug: slug })).data.product; }
+
+test('inventory: sold out → badge data, cart refused; replenish → available again; low-stock threshold; hide when sold out', async () => {
+  const admin = await adminActor();
+  const slug = fillerSlug();
+  const id = products[slug].id;
+  await db.query(`update products set stock = 0 where id = $1`, [id]);
+  let p = await productDto(slug);
+  assert.equal(p.stockStatus, 'uitverkocht');
+  assert.equal(p.available, false);
+  assert.equal(p.unavailableReason, 'Uitverkocht');
+  const g = guest();
+  const add = await call(g, 'POST', 'cart/items', { productId: id, qty: 1, mode: 'set' });
+  assert.equal(add.status, 409, 'server refuses a sold-out product');
+  assert.match(add.data.error, /uitverkocht/i);
+  // Still listed in the catalogue …
+  const listed = (await client().rpc('list_products', { p_limit: 200 })).data.products.some((x: any) => x.id === id);
+  assert.equal(listed, true, 'sold out stays visible by default');
+  // … unless the administrator hides it.
+  const hide = await call(admin, 'PATCH', `admin-management/products/${id}`, { hideWhenSoldOut: true });
+  assert.equal(hide.status, 200, JSON.stringify(hide.data));
+  assert.equal((await client().rpc('list_products', { p_limit: 200 })).data.products.some((x: any) => x.id === id), false, 'hidden from catalogue');
+  assert.equal((await client().rpc('search_suggest', { p_q: products[slug].slug.split('-')[0] })).data.products.some((x: any) => x.id === id), false, 'hidden from search');
+  // Replenish: +12 on top of the current stock; threshold 15 → "bijna uitverkocht".
+  const rep = await call(admin, 'PATCH', `admin-management/products/${id}`, { addStock: 12, lowStockThreshold: 15 });
+  assert.equal(rep.status, 200, JSON.stringify(rep.data));
+  assert.equal(rep.data.stock, 12);
+  assert.equal(rep.data.stock_status, 'bijna_uitverkocht');
+  p = await productDto(slug);
+  assert.equal(p.available, true);
+  assert.equal(p.lowStock, 12);
+  assert.equal((await client().rpc('list_products', { p_limit: 200 })).data.products.some((x: any) => x.id === id), true, 'back in the catalogue');
+  assert.equal((await call(g, 'POST', 'cart/items', { productId: id, qty: 1, mode: 'set' })).status, 200, 'orderable again');
+  // Marked unavailable by the administrator.
+  await call(admin, 'PATCH', `admin-management/products/${id}`, { available: false });
+  assert.equal((await productDto(slug)).stockStatus, 'niet_beschikbaar');
+  await call(admin, 'PATCH', `admin-management/products/${id}`, { available: true, lowStockThreshold: 5, hideWhenSoldOut: false, stock: null });
+  const mv = await one(`select reason, change from inventory_movements where product_id = $1 and reason = 'aangevuld' order by created_at desc limit 1`, [id]);
+  assert.equal(mv.change, 12);
+  await call(g, 'DELETE', 'cart');
+  // A stale edit form must not overwrite stock changed by orders meanwhile.
+  await db.query(`update products set stock = 7 where id = $1`, [id]);
+  const full = (await call(admin, 'GET', `admin-management/products/${id}`)).data.product;
+  const stale = await call(admin, 'PUT', `admin-management/products/${id}`, { name: full.name, categoryId: full.category_id, priceCents: full.price_cents, stock: 20, stockBase: 9 });
+  assert.equal(stale.status, 409, JSON.stringify(stale.data));
+  assert.equal((await one(`select stock from products where id = $1`, [id])).stock, 7);
+  await db.query(`update products set stock = null where id = $1`, [id]);
+});
+
+test('inventory: simultaneous orders never sell more than the stock', async () => {
+  await db.query(`delete from rate_limits`);
+  const slug = Object.keys(products).find((s) => s !== fillerSlug() && products[s].stock == null && products[s].price_cents >= 100 && !/bier|wijn/.test(s))!;
+  const id = products[slug].id;
+  await db.query(`update products set stock = 3 where id = $1`, [id]);
+  const buyers = Array.from({ length: 6 }, guest);
+  for (const g of buyers) await fillCart(g, [[slug, 1], [fillerSlug(), qtyFor(fillerSlug())]]);
+  const res = await Promise.all(buyers.map((g, i) => call(g, 'POST', 'create-order', checkoutBody(`koper${i}@example.com`), { 'x-idempotency-key': crypto.randomUUID() })));
+  const ok = res.filter((r) => r.status === 200).length;
+  assert.equal(ok, 3, res.map((r) => `${r.status} ${r.data.code ?? ''}`).join(', '));
+  for (const r of res.filter((r) => r.status !== 200)) assert.equal(r.data.code, 'cart_issues');
+  assert.equal((await one(`select stock from products where id = $1`, [id])).stock, 0, 'never negative');
+  // The unpaid orders expire/fail → stock comes back exactly once, even if the failure is processed twice.
+  for (const r of res.filter((r) => r.status === 200)) {
+    await call(null, 'POST', `test-payment/${payId(r.data.checkoutUrl)}`, { outcome: 'failed' });
+    await call(null, 'POST', `test-payment/${payId(r.data.checkoutUrl)}`, { outcome: 'failed' });
+  }
+  assert.equal((await one(`select stock from products where id = $1`, [id])).stock, 3);
+  await db.query(`update products set stock = null where id = $1`, [id]);
+  await db.query(`delete from rate_limits`);
+});
+
+test('inventory: refund with return restocks once; a later cancellation does not restock again', async () => {
+  const admin = await adminActor();
+  const slug = fillerSlug();
+  const id = products[slug].id;
+  await db.query(`update products set stock = 50 where id = $1`, [id]);
+  const g = guest();
+  const qty = qtyFor(slug);
+  await fillCart(g, [[slug, qty]]);
+  const o = await checkoutAndPay(g, 'retour@example.com');
+  assert.equal((await one(`select stock from products where id = $1`, [id])).stock, 50 - qty);
+  const r = await call(admin, 'POST', `refund-order/${o.number}`, { amountCents: 100, reason: 'Retour ontvangen', restock: true }, { 'x-idempotency-key': crypto.randomUUID() });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal((await one(`select stock from products where id = $1`, [id])).stock, 50, 'restocked');
+  const c = await call(admin, 'POST', `manage-order-status/${o.number}/cancel`, { reason: 'Test annulering' });
+  assert.equal(c.status, 200, JSON.stringify(c.data));
+  assert.equal((await one(`select stock from products where id = $1`, [id])).stock, 50, 'not restocked twice');
+  await db.query(`update products set stock = null where id = $1`, [id]);
+});
+
+test('inventory: customers cannot change stock', async () => {
+  const id = products[fillerSlug()].id;
+  const asCustomer = await call(A, 'PATCH', `admin-management/products/${id}`, { addStock: 100 });
+  assert.equal(asCustomer.status, 403);
+  const anon = await call(null, 'PATCH', `admin-management/products/${id}`, { addStock: 100 });
+  assert.equal(anon.status, 401);
+  const direct = await A.sb.rpc('stock_status', {});
+  assert.notEqual(direct.error, null);
+});
+
+// ═════════════ Analytics ═════════════
+async function trackPost(body: unknown) {
+  const r = await fetch(`${gw.BASE}/functions/v1/track`, { method: 'POST', headers: { 'content-type': 'text/plain', origin: ORIGIN }, body: JSON.stringify(body) });
+  return r.status;
+}
+
+test('analytics: events, active time, verified purchases, funnel and admin-only report', async () => {
+  await db.query(`delete from rate_limits`);
+  const admin = await adminActor();
+  const s = crypto.randomUUID(), v = crypto.randomUUID(), view = crypto.randomUUID(), view2 = crypto.randomUUID();
+  const slug = fillerSlug(), pid = products[slug].id;
+  assert.equal(await trackPost({ s, v, d: 'mobile', l: '/', r: 'www.google.com', e: [{ t: 'page_view', id: view, p: '/?email=x@y.nl' }] }), 204);
+  // Active time is capped by the time that really passed (here: ~0 s since the session started).
+  assert.equal(await trackPost({ s, v, d: 'mobile', a: { id: view, sec: 120 } }), 204);
+  let sess = await one(`select * from analytics_sessions where id = $1`, [s]);
+  assert.ok(sess.active_seconds <= 6, `capped: ${sess.active_seconds}`);
+  assert.equal(sess.referrer_host, 'www.google.com');
+  assert.equal((await one(`select path from analytics_events where view_id = $1`, [view])).path, '/', 'query string dropped');
+  await db.query(`update analytics_sessions set last_seen_at = now() - interval '20 seconds' where id = $1`, [s]);
+  assert.equal(await trackPost({ s, v, d: 'mobile', a: { id: view, sec: 15 } }), 204);
+  sess = await one(`select * from analytics_sessions where id = $1`, [s]);
+  assert.ok(sess.active_seconds >= 15, `counted: ${sess.active_seconds}`);
+  assert.equal(await trackPost({ s, v, d: 'mobile', e: [
+    { t: 'product_click', pid, p: '/', list: 'home' }, { t: 'page_view', id: view2, p: `/product/${slug}` }, { t: 'product_view', pid, p: `/product/${slug}` },
+    { t: 'add_to_cart', pid, q: 2 }, { t: 'checkout_started', p: '/afrekenen' }] }), 204);
+  // Purchases cannot be sent by the browser.
+  assert.equal(await trackPost({ s, e: [{ t: 'purchase', pid, q: 50 }] }), 400);
+  assert.equal(await trackPost({ s, e: [{ t: 'order_completed' }] }), 400);
+  assert.equal(await trackPost({ s: 'not-a-uuid' }), 400);
+  assert.equal((await one(`select count(*)::int n from analytics_events where session_id = $1 and type in ('purchase','order_completed')`, [s])).n, 0);
+
+  // A real paid order from this session → server writes the purchase events and unlinks the session from the order.
+  const g = guest();
+  await fillCart(g, [[slug, qtyFor(slug)]]);
+  const r = await call(g, 'POST', 'create-order', checkoutBody('analytics@example.com'), { 'x-idempotency-key': crypto.randomUUID(), 'x-nd-session': s });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal((await one(`select analytics_session from orders where number = $1`, [r.data.number])).analytics_session, s);
+  await call(null, 'POST', `test-payment/${payId(r.data.checkoutUrl)}`, { outcome: 'paid' });
+  assert.equal((await one(`select analytics_session from orders where number = $1`, [r.data.number])).analytics_session, null, 'link removed');
+  assert.equal((await one(`select count(*)::int n from analytics_events where session_id = $1 and type = 'order_completed'`, [s])).n, 1);
+  assert.equal((await one(`select coalesce(sum(qty),0)::int n from analytics_events where session_id = $1 and type = 'purchase' and product_id = $2`, [s, pid])).n, qtyFor(slug));
+
+  // Report: admins only, aggregated.
+  const rep = await call(admin, 'GET', 'admin-management/analytics?range=today');
+  assert.equal(rep.status, 200, JSON.stringify(rep.data));
+  assert.ok(rep.data.overview.visits >= 1);
+  assert.ok(rep.data.overview.pageViews >= 2);
+  assert.ok(rep.data.funnel.orders >= 1 && rep.data.funnel.checkout >= 1 && rep.data.funnel.addToCart >= 1);
+  assert.ok(rep.data.devices.mobile >= 1);
+  const row = rep.data.products.find((x: any) => x.id === pid);
+  assert.ok(row && row.views >= 1 && row.clicks >= 1 && row.added >= 2 && row.sold >= qtyFor(slug), JSON.stringify(row));
+  assert.equal(row.conversion, 100);
+  assert.ok(rep.data.series.length >= 1 && rep.data.pages.some((p: any) => p.path === '/'));
+  for (const range of ['7d', '30d', '90d', 'all']) assert.equal((await call(admin, 'GET', `admin-management/analytics?range=${range}`)).status, 200);
+  assert.equal((await call(A, 'GET', 'admin-management/analytics?range=7d')).status, 403, 'customers cannot read analytics');
+  assert.equal((await call(null, 'GET', 'admin-management/analytics?range=7d')).status, 401, 'visitors cannot read analytics');
+  assert.notEqual((await client().rpc('analytics_report', { p_from: '2020-01-01', p_to: '2030-01-01', p_bucket: 'day' })).error, null, 'RPC not exposed');
+  // Direct table access as the API roles is denied.
+  for (const role of ['anon', 'authenticated']) {
+    await db.query('begin'); await db.query(`set local role ${role}`);
+    await assert.rejects(db.query(`select * from analytics_events limit 1`), /permission denied/);
+    await db.query('rollback');
+  }
+});
+
+test('analytics: per-session event cap and rate limit', async () => {
+  await db.query(`delete from rate_limits`);
+  const s = crypto.randomUUID();
+  await trackPost({ s, e: [{ t: 'page_view', id: crypto.randomUUID(), p: '/' }] });
+  await db.query(`update analytics_sessions set event_count = 1500 where id = $1`, [s]);
+  await trackPost({ s, e: [{ t: 'page_view', id: crypto.randomUUID(), p: '/x' }] });
+  assert.equal((await one(`select count(*)::int n from analytics_events where session_id = $1`, [s])).n, 1, 'capped');
+  let last = 204;
+  for (let i = 0; i < 260 && last !== 429; i++) last = await trackPost({ s: crypto.randomUUID(), e: [] });
+  assert.equal(last, 429, 'rate limited');
+  await db.query(`delete from rate_limits`);
+});
+
+test('auth: signing up again with an existing address is recognisable (no second account)', async () => {
+  const sb = client();
+  const { data, error } = await sb.auth.signUp({ email: 'anna@example.com', password: 'iets-anders-123', options: { data: { name: 'Dubbel' } } });
+  assert.equal(error, null);
+  assert.deepEqual(data.user?.identities, [], 'existing address → user without identities (the website shows "account bestaat al")');
+  assert.equal((await one(`select count(*)::int n from auth.users where lower(email) = 'anna@example.com'`)).n, 1);
+});

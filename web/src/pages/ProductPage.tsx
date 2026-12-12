@@ -1,11 +1,13 @@
+import { useEffect } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { dateShort, euro } from '../lib/format';
 import { useConfig, useMe, useTitle } from '../lib/store';
 import type { Product } from '../lib/types';
-import { Price, ProductRail, QtyControl } from '../components/ProductCard';
-import { ErrorBox, Icon, PageLoader, PointsBadge, ProductImage, SectionTitle } from '../components/ui';
+import { track } from '../lib/analytics';
+import { Price, ProductRail, QtyControl, SoldOutBadge } from '../components/ProductCard';
+import { DragonIcon, ErrorBox, Icon, PageLoader, PointsBadge, ProductImage, SectionTitle } from '../components/ui';
 
 export default function ProductPage() {
   const { slug } = useParams();
@@ -16,6 +18,8 @@ export default function ProductPage() {
     queryFn: () => api.get<{ product: Product; related: Product[]; bundleItems: { name: string; slug: string; qty: number }[] }>(`/products/${slug}`),
   });
   useTitle(data?.product.name ?? 'Product');
+  const pid = data?.product.id;
+  useEffect(() => { if (pid) track.productView(pid); }, [pid]);
   if (isLoading) return <PageLoader />;
   if (error || !data) return <div className="container-x"><ErrorBox error={error} retry={refetch} /></div>;
   const p = data.product;
@@ -29,7 +33,8 @@ export default function ProductPage() {
       </nav>
       <div className="grid gap-8 md:grid-cols-2 lg:gap-14">
         <div className="relative">
-          <ProductImage src={p.imageUrl} alt={p.name} lazy={false} className="rounded-3xl" />
+          <ProductImage src={p.imageUrl} alt={p.name} lazy={false} className="rounded-3xl" imgClassName={!p.available ? 'opacity-50 grayscale' : ''} />
+          <SoldOutBadge p={p} large />
           <div className="absolute left-4 top-4 flex gap-2">
             {p.promo && <span className="badge bg-vuur text-white text-sm px-3 py-1">−{p.discountPercent}%</span>}
             {p.isNew && <span className="badge bg-nacht text-white text-sm px-3 py-1">Nieuw</span>}
@@ -43,13 +48,21 @@ export default function ProductPage() {
           {p.promo && p.promoEndsAt && <p className="mt-2 text-sm font-semibold text-vuur">Actie geldig t/m {dateShort(p.promoEndsAt)}</p>}
           {loyalty && p.points > 0 && (
             <div className="mt-4 rounded-2xl bg-gloed-soft p-4 flex items-start gap-3">
-              <span className="text-2xl" aria-hidden>🐉</span>
+              <DragonIcon size={40} className="shrink-0 text-gloed-inkt" />
               <div className="text-sm"><PointsBadge points={p.points} className="text-sm" />
                 <p className="mt-1">{me ? 'Worden bijgeschreven na bezorging.' : <><Link to="/registreren" className="font-semibold underline">Maak een account</Link> om punten te sparen.</>}</p></div>
             </div>
           )}
           <div className="mt-6 max-w-sm"><QtyControl product={p} size="lg" full /></div>
-          {p.lowStock && <p className="mt-2 text-sm font-semibold text-vuur">Nog {p.lowStock} op voorraad</p>}
+          {p.lowStock && <p className="mt-2 text-sm font-semibold text-vuur">Bijna uitverkocht: nog {p.lowStock} op voorraad</p>}
+          {p.stockStatus === 'uitverkocht' && (
+            <p className="mt-3 max-w-sm rounded-2xl bg-tegel p-4 text-sm" role="status">
+              <strong>Tijdelijk uitverkocht.</strong> Dit product kun je nu niet bestellen. We vullen de voorraad zo snel mogelijk aan.
+            </p>
+          )}
+          {p.stockStatus === 'niet_beschikbaar' && (
+            <p className="mt-3 max-w-sm rounded-2xl bg-tegel p-4 text-sm" role="status">Dit product is op dit moment niet beschikbaar.</p>
+          )}
           {p.ageRestricted && (
             <p className="mt-5 flex items-start gap-2 rounded-2xl border border-lijn bg-kaart p-4 text-sm">
               <Icon.Shield size={18} className="shrink-0 mt-0.5" /><span><strong>18+</strong> — Dit product verkopen we alleen aan meerderjarigen. De bezorger vraagt bij aflevering altijd om een geldig identiteitsbewijs. <Link to="/alcohol" className="underline">Meer info</Link></span>

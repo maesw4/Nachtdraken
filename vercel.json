@@ -5,7 +5,7 @@
   "buildCommand": "npm run build --workspace web",
   "outputDirectory": "web/dist",
   "rewrites": [
-    { "source": "/((?!assets/|catalog/|favicon\\.svg|robots\\.txt).*)", "destination": "/index.html" }
+    { "source": "/((?!assets/|catalog/|brand/|favicon\\.svg|site\\.webmanifest|robots\\.txt).*)", "destination": "/index.html" }
   ],
   "headers": [
     {

@@ -7,6 +7,7 @@
 // The browser never talks to the database tables directly and never sees a secret key.
 import { supabase, SUPABASE_KEY, SUPABASE_URL, supabaseConfigured } from './supabase';
 import { prepareImage, type ImageKind } from './image';
+import { analyticsSessionId } from './analytics';
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public code?: string, public details?: any) { super(message); }
@@ -38,6 +39,7 @@ async function fn<T>(method: string, name: string, path = '', body?: unknown, ex
   if (token) headers.authorization = `Bearer ${token}`;
   const ct = cartToken.get();
   if (ct) headers['x-cart-token'] = ct;
+  if (name === 'create-order') { const sid = analyticsSessionId(); if (sid) headers['x-nd-session'] = sid; }
   if (body !== undefined) headers['content-type'] = 'application/json';
   let res: Response;
   try {
@@ -66,21 +68,46 @@ async function rpc<T>(name: string, params: Record<string, unknown> = {}): Promi
 }
 
 // ───────── Supabase Auth ─────────
+// Supabase Auth error codes (error.code) → Dutch. Messages are matched as a fallback for older responses.
+// Technical details are never shown to customers; unknown errors are logged to the console and shown generically.
+const AUTH_CODES: Record<string, string> = {
+  invalid_credentials: 'E-mailadres of wachtwoord klopt niet.',
+  email_not_confirmed: 'Bevestig eerst je e-mailadres via de link in je mail. Geen mail ontvangen? Kijk ook in je spam of vraag hieronder een nieuwe aan.',
+  user_already_exists: 'Er bestaat al een account met dit e-mailadres. Log in of herstel je wachtwoord.',
+  email_exists: 'Er bestaat al een account met dit e-mailadres. Log in of herstel je wachtwoord.',
+  email_address_invalid: 'Dit e-mailadres kunnen we niet gebruiken. Controleer het of gebruik een ander e-mailadres.',
+  validation_failed: 'Controleer je e-mailadres en wachtwoord.',
+  weak_password: 'Kies een sterker wachtwoord: minimaal 8 tekens.',
+  // The project-wide limit on confirmation e-mails was reached (Supabase's built-in mail server allows only a few per hour).
+  over_email_send_rate_limit: 'We kunnen op dit moment geen bevestigingsmail versturen omdat het erg druk is. Probeer het over een kwartier opnieuw. Lukt het dan nog niet? Neem contact met ons op.',
+  over_request_rate_limit: 'Te veel pogingen. Probeer het over een paar minuten opnieuw.',
+  signup_disabled: 'Een account aanmaken is op dit moment niet mogelijk. Je kunt wel als gast bestellen.',
+  email_provider_disabled: 'Een account aanmaken is op dit moment niet mogelijk. Je kunt wel als gast bestellen.',
+  otp_expired: 'Deze link is verlopen of al gebruikt. Vraag een nieuwe aan.',
+  same_password: 'Kies een ander wachtwoord dan je huidige.',
+  user_banned: 'Inloggen is voor dit account niet mogelijk. Neem contact met ons op.',
+};
 const AUTH_ERRORS: [RegExp, string][] = [
-  [/invalid login credentials/i, 'E-mailadres of wachtwoord klopt niet.'],
-  [/email not confirmed/i, 'Bevestig eerst je e-mailadres via de link in je mail. Geen mail ontvangen? Kijk ook in je spam.'],
-  [/already registered|already exists/i, 'Er bestaat al een account met dit e-mailadres. Log in of herstel je wachtwoord.'],
-  [/password should be at least|weak/i, 'Kies een sterker wachtwoord (minimaal 8 tekens).'],
-  [/rate limit|too many|security purposes/i, 'Te veel pogingen. Probeer het over een paar minuten opnieuw.'],
-  [/expired|invalid.*(token|otp)|otp.*(expired|invalid)/i, 'Deze link is verlopen of al gebruikt. Vraag een nieuwe aan.'],
-  [/same.*password|different from the old/i, 'Kies een ander wachtwoord dan je huidige.'],
+  [/invalid login credentials/i, AUTH_CODES.invalid_credentials],
+  [/email not confirmed/i, AUTH_CODES.email_not_confirmed],
+  [/already registered|already exists|already been registered/i, AUTH_CODES.user_already_exists],
+  [/email address .* is invalid|invalid email|unable to validate email/i, AUTH_CODES.email_address_invalid],
+  [/password should|weak/i, AUTH_CODES.weak_password],
+  [/email rate limit/i, AUTH_CODES.over_email_send_rate_limit],
+  [/error sending (confirmation|recovery|magic link)? ?e?mail/i, 'We konden de bevestigingsmail niet versturen. Probeer het later opnieuw of neem contact met ons op.'],
+  [/rate limit|too many|security purposes/i, AUTH_CODES.over_request_rate_limit],
+  [/signups? not allowed|signup.*disabled/i, AUTH_CODES.signup_disabled],
+  [/expired|invalid.*(token|otp)|otp.*(expired|invalid)/i, AUTH_CODES.otp_expired],
+  [/same.*password|different from the old/i, AUTH_CODES.same_password],
 ];
-function authError(e: { message?: string; status?: number } | null | undefined): ApiError {
+function authError(e: { message?: string; status?: number; code?: string } | null | undefined): ApiError {
   const msg = e?.message ?? '';
   if (/fetch|network/i.test(msg)) return new ApiError(0, OFFLINE);
-  const hit = AUTH_ERRORS.find(([re]) => re.test(msg));
-  return new ApiError(e?.status ?? 400, hit ? hit[1] : GENERIC);
+  const text = (e?.code && AUTH_CODES[e.code]) || AUTH_ERRORS.find(([re]) => re.test(msg))?.[1];
+  if (!text) console.error('[auth]', e?.status, e?.code, msg);
+  return new ApiError(e?.status ?? 400, text ?? 'Er ging iets mis bij het aanmaken of inloggen van je account. Probeer het opnieuw.', e?.code);
 }
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 async function me() {
   if (!supabaseConfigured) return null;
@@ -95,15 +122,22 @@ async function authCall(method: string, path: string, b: any): Promise<any> {
   switch (`${method} ${path}`) {
     case 'GET /auth/me': return { user: await me() };
     case 'POST /auth/login': {
-      const { error } = await supabase.auth.signInWithPassword({ email: String(b.email ?? '').trim(), password: String(b.password ?? '') });
+      const email = String(b.email ?? '').trim();
+      if (!EMAIL_RE.test(email)) throw new ApiError(400, 'Vul een geldig e-mailadres in.');
+      const { error } = await supabase.auth.signInWithPassword({ email, password: String(b.password ?? '') });
       if (error) throw authError(error);
       return { user: await me() };
     }
     case 'POST /auth/register': {
-      if (String(b.password ?? '').length < 8) throw new ApiError(400, 'Je wachtwoord moet minimaal 8 tekens hebben.');
+      // Same checks as the form, so the API gives the same Dutch messages whatever calls it.
+      const email = String(b.email ?? '').trim();
       if (String(b.name ?? '').trim().length < 2) throw new ApiError(400, 'Vul je naam in.');
+      if (!EMAIL_RE.test(email)) throw new ApiError(400, 'Vul een geldig e-mailadres in.');
+      if (String(b.password ?? '').length < 8) throw new ApiError(400, 'Je wachtwoord moet minimaal 8 tekens hebben.');
+      if (b.passwordConfirm !== undefined && b.passwordConfirm !== b.password) throw new ApiError(400, 'De wachtwoorden komen niet overeen.');
+      if (!b.acceptTerms) throw new ApiError(400, 'Ga akkoord met de voorwaarden en het privacybeleid.');
       const { data, error } = await supabase.auth.signUp({
-        email: String(b.email ?? '').trim(), password: String(b.password),
+        email, password: String(b.password),
         options: {
           emailRedirectTo: `${origin}/account/verifieren`,
           // Read by the database trigger that creates the profile, customer record and loyalty account.
@@ -111,7 +145,12 @@ async function authCall(method: string, path: string, b: any): Promise<any> {
         },
       });
       if (error) throw authError(error);
-      return { user: data.session ? await me() : null, needsConfirmation: !data.session, email: b.email };
+      // With e-mail confirmation ON, Supabase answers an existing address with a user without identities (and no error).
+      if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+        throw new ApiError(409, AUTH_CODES.user_already_exists, 'user_already_exists');
+      }
+      // With confirmation ON there is no session yet; with confirmation OFF the customer is signed in right away.
+      return { user: data.session ? await me() : null, needsConfirmation: !data.session, email };
     }
     case 'POST /auth/logout': {
       await supabase.auth.signOut();
@@ -149,9 +188,10 @@ async function authCall(method: string, path: string, b: any): Promise<any> {
       return { ok: true, user: await me() };
     }
     case 'POST /auth/resend-verification': {
-      const u = await me();
-      if (!u) throw new ApiError(401, 'Je bent niet ingelogd.');
-      const { error } = await supabase.auth.resend({ type: 'signup', email: u.email, options: { emailRedirectTo: `${origin}/account/verifieren` } });
+      // Signed in (unverified account) or right after signing up / a failed login (not signed in yet): by e-mail address.
+      const email = (await me())?.email ?? String(b.email ?? '').trim();
+      if (!EMAIL_RE.test(email)) throw new ApiError(400, 'Vul een geldig e-mailadres in.');
+      const { error } = await supabase.auth.resend({ type: 'signup', email, options: { emailRedirectTo: `${origin}/account/verifieren` } });
       if (error) throw authError(error);
       return { ok: true };
     }

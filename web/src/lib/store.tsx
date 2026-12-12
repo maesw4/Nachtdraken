@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from './api';
+import { track } from './analytics';
 import type { CartResponse, Config, Coverage, Me } from './types';
 
 // ───────── Server state ─────────
@@ -34,7 +35,13 @@ export function useSetQty() {
       if (ctx?.prev) qc.setQueryData(['cart'], ctx.prev);
       toast.show((e as ApiError).message, 'error');
     },
-    onSuccess: (data) => qc.setQueryData(['cart'], data),
+    onSuccess: (data, v, ctx) => {
+      // Analytics: the real change in quantity, as confirmed by the server.
+      const before = ctx?.prev?.totals.lines.find((l) => l.productId === v.productId)?.qty ?? 0;
+      const after = data.totals.lines.find((l) => l.productId === v.productId)?.qty ?? 0;
+      if (ctx?.prev) track.cart(v.productId, after - before);
+      qc.setQueryData(['cart'], data);
+    },
   });
 }
 
