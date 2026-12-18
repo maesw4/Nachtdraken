@@ -18,15 +18,32 @@ export const env = {
   // Secret key (bypasses RLS) — used for Auth admin operations (staff accounts, account deletion).
   secretKey: get('SUPABASE_SERVICE_ROLE_KEY') || fromKeySet('SUPABASE_SECRET_KEYS'),
   // Public URL of the website (e-mail links, payment redirects, CORS)
-  siteUrl: (get('SITE_URL') || 'http://localhost:5173').replace(/\/$/, ''),
+  siteUrl: (get('APP_URL') || get('SITE_URL') || 'http://localhost:5173').replace(/\/$/, ''),   // APP_URL and SITE_URL are synonyms
   // Extra allowed browser origins, comma separated (e.g. Vercel preview URLs)
   allowedOrigins: get('ALLOWED_ORIGINS').split(',').map((s) => s.trim().replace(/\/$/, '')).filter(Boolean),
   mollieApiKey: get('MOLLIE_API_KEY'),
   // The built-in test payment page exists ONLY when there is no Mollie key AND this flag is explicitly 'true'.
   allowTestPayments: !get('MOLLIE_API_KEY') && get('ALLOW_TEST_PAYMENTS') === 'true',
   resendApiKey: get('RESEND_API_KEY'),
-  emailFrom: get('EMAIL_FROM') || 'Nachtdraken <bestellingen@nachtdraken.nl>',
+  // SMTP mailbox (e.g. Gmail + app password), used when there is no RESEND_API_KEY. Port 465 = implicit TLS.
+  smtpHost: get('SMTP_HOST'),
+  smtpPort: Number(get('SMTP_PORT') || 465),
+  smtpSecure: get('SMTP_SECURE') !== 'false',
+  smtpUser: get('SMTP_USER'),
+  smtpPass: get('SMTP_PASSWORD'),
+  // Max. marketing mails per 24 h via SMTP, so order/account mails keep room in the mailbox's daily limit.
+  smtpMarketingDaily: Number(get('SMTP_MARKETING_DAILY') || 200),
+  // Gmail only sends as the logged-in address, so that is the default sender with SMTP.
+  emailFrom: get('EMAIL_FROM') || (get('SMTP_USER') && !get('RESEND_API_KEY') ? `Nachtdraken <${get('SMTP_USER')}>` : 'Nachtdraken <bestellingen@nachtdraken.nl>'),
   emailReplyTo: get('EMAIL_REPLY_TO'),
+  // Resend API base (only overridden by the local test harness, which imitates Resend)
+  resendApiUrl: (get('RESEND_API_URL') || 'https://api.resend.com').replace(/\/$/, ''),
+  // Signing secret of the Resend webhook (whsec_...), Resend → Webhooks → your endpoint
+  resendWebhookSecret: get('RESEND_WEBHOOK_SECRET'),
+  // Secret of the Supabase "Send Email Hook" (v1,whsec_...), Authentication → Hooks
+  sendEmailHookSecret: get('SEND_EMAIL_HOOK_SECRET'),
+  // How long Supabase's e-mail links stay valid (Authentication → Email → "Email OTP Expiration"), for the e-mail text
+  authLinkValidMinutes: Number(get('AUTH_LINK_VALID_MINUTES') || 60),
   // Shared secret for scheduled jobs (pg_cron → scheduled-jobs / abandoned-cart)
   cronSecret: get('CRON_SECRET'),
 };

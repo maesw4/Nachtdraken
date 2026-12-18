@@ -5,16 +5,16 @@
 import { z } from 'zod';
 import { one, pool, q, tx, type Db } from '../_shared/db.ts';
 import { badRequest, conflict, HttpError, notFound } from '../_shared/errors.ts';
-import { adminAuth, audit, body, createApp, requireAdmin, requireStaff, serve, zEmail, zPassword, type Env } from '../_shared/http.ts';
+import { adminAuth, audit, body, createApp, rateLimit, requireAdmin, requireStaff, serve, zEmail, zPassword, type Env } from '../_shared/http.ts';
 import { DEFAULT_SETTINGS, getSettings, saveSettingsSection, type Settings } from '../_shared/settings.ts';
 import { activeProvider } from '../_shared/payments.ts';
-import { emailProviderName, queueEmail, renderBody, sendSoon, wrapLayout } from '../_shared/email.ts';
+import { emailProviderName, infoTable, itemsTable, queueEmail, renderBody, sendSoon, wrapLayout } from '../_shared/email.ts';
 import { logEvent, segmentsFor, segmentSql } from '../_shared/crm.ts';
 import { applyPoints } from '../_shared/loyalty.ts';
 import { STATUS_LABELS } from '../_shared/orders.ts';
 import { amsterdamParts, euro, normalizePostcode, slugify } from '../_shared/format.ts';
 import { GeocoderUnavailable, lookupAddress } from '../_shared/delivery.ts';
-import { env } from '../_shared/env.ts';
+import { env, functionsUrl } from '../_shared/env.ts';
 import type { Context } from 'hono';
 
 const app = createApp('admin-management');
@@ -343,7 +343,7 @@ app.get('/orders/:id', async (c) => {
     q<any>(`select h.*, p.full_name as user_name from order_status_history h left join profiles p on p.id = h.user_id where order_id = $1 order by created_at, h.id`, [o.id]),
     q(`select n.*, p.full_name as author_name from order_notes n left join profiles p on p.id = n.author_id where order_id = $1 order by created_at desc`, [o.id]),
     q(`select provider, provider_payment_id, status, method, amount_cents, refunded_cents, created_at, updated_at from payments where order_id = $1 order by created_at`, [o.id]),
-    q(`select id, template_key, subject, status, created_at, sent_at, error from email_logs where order_id = $1 order by created_at`, [o.id]),
+    q(`select id, template_key, to_email, subject, status, created_at, sent_at, delivered_at, error from email_logs where order_id = $1 order by created_at`, [o.id]),
     o.discount_code_id ? one(`select code, kind, value from discount_codes where id = $1`, [o.discount_code_id]) : null,
     o.redemption_id ? one(`select reward_name as name, points as points_cost, discount_cents from loyalty_redemptions where id = $1`, [o.redemption_id]) : null,
     q(`select id, number, subject, status, created_at from support_tickets where order_id = $1`, [o.id]),
@@ -399,7 +399,8 @@ app.get('/customers/:id', async (c) => {
     q(`select n.*, p.full_name as author_name from customer_notes n left join profiles p on p.id = n.author_id where customer_id = $1 order by created_at desc`, [cu.id]),
     q(`select * from customer_events where customer_id = $1 order by created_at desc limit 100`, [cu.id]),
     q(`select id, number, subject, status, created_at from support_tickets where customer_id = $1 order by created_at desc`, [cu.id]),
-    q(`select id, template_key, subject, status, created_at from email_logs where customer_id = $1 order by created_at desc limit 50`, [cu.id]),
+    q(`select id, template_key, to_email, subject, status, created_at, sent_at, delivered_at, error from email_logs
+         where customer_id = $1 or (customer_id is null and lower(to_email) = lower($2)) order by created_at desc limit 100`, [cu.id, cu.email]),
     q(`select * from addresses where customer_id = $1`, [cu.id]),
     // Guest profiles with the same e-mail stay separate until the account holder confirms the address.
     cu.user_id ? q(`select id, created_at from customers where user_id is null and merged_into is null and lower(email) = lower($1)`, [cu.email]) : Promise.resolve([]),
@@ -626,50 +627,135 @@ app.put('/email/templates/:key', async (c) => {
   await audit(u.id, 'update', 'email_template', c.req.param('key'), { enabled: b.enabled });
   return c.json(r);
 });
+/** Example values for previews and test mails (so every template shows something realistic). */
+async function sampleEmail(firstName = 'Sanne') {
+  const site = env.siteUrl;
+  const products = itemsTable([
+    { name: 'Red Bull Energy Drink', unit_label: '250 ml', qty: 2, unit_price_cents: 189, line_total_cents: 378 },
+    { name: "Tony's Chocolonely Melk Hazelnoot", unit_label: '180 g', qty: 1, unit_price_cents: 329, line_total_cents: 329 },
+  ], [{ label: 'Producten', cents: 707 }, { label: 'Kortingscode NACHT10', cents: -71 }, { label: 'Statiegeld', cents: 30 }, { label: 'Bezorgkosten', cents: 199 }, { label: 'Totaal', cents: 865, bold: true }]);
+  const info = infoTable([['Bestelnummer', 'ND2612-1042'], ['Besteld op', '18-12-2026 23:12'], ['Betaalstatus', 'Betaald (iDEAL)'], ['Bezorgadres', 'Damstraat 12, Amsterdam'], ['Verwachte bezorging', 'rond 23:45']]);
+  const pay = infoTable([['Bestelnummer', 'ND2612-1042'], ['Betaald bedrag', euro(865)], ['Betaalmethode', 'iDEAL'], ['Datum', '18-12-2026 23:12'], ['Status', 'Betaling geslaagd']]);
+  const vars: Record<string, string | number> = { naam: firstName, bestelnummer: 'ND2612-1042', totaal: euro(865), adres: 'Damstraat 12, Amsterdam', status: 'Onderweg', verwachte_tijd: '23:45',
+    bezorgmoment: 'We verwachten rond **23:45** bij je te zijn.', volg_url: `${site}/bestelling/ND2612-1042`, punten: 40, saldo: 140, beloning: '€ 5 korting',
+    account_url: `${site}/account/punten`, producten: '2× Cola 330 ml, 1× Chips paprika', mandje_url: `${site}/mandje`, winkel_url: `${site}/winkel`, code: '482913',
+    ticketnummer: 512, onderwerp: 'Vraag over bestelling', categorie: 'bestelling', id_melding: '', extra: '', beheer_url: `${site}/beheer/support`,
+    winkel: (await getSettings()).store.name, telefoon: '', site_url: site, bericht: 'Voorbeeldbericht', link: `${site}/account/verifieren?voorbeeld=1`,
+    geldigheid: '1 uur', nieuw_email: 'nieuw@voorbeeld.nl', melding: 'Er is een nieuwe inlogmethode aan je account gekoppeld.',
+    reden: '**Reden:** het product is helaas uitverkocht.', terugbetaling: `Je had al betaald. Het volledige bedrag van **${euro(865)}** storten we terug.`,
+    bedrag: euro(865), betaalmethode: 'iDEAL', welkomst_zin: 'Als welkomstcadeau staan er al **25 spaarpunten** op je account.', beloning_zin: ', bijvoorbeeld € 5 korting voor 100 punten' };
+  const raw = { producten_tabel: products.html, producten_tabel__text: products.text, bestelinfo: info.html, bestelinfo__text: info.text, betaalinfo: pay.html, betaalinfo__text: pay.text };
+  return { vars, raw };
+}
 app.post('/email/templates/:key/preview', async (c) => {
   const b = await body(c, z.object({ subject: z.string().max(200), body: z.string().max(10000) }));
-  const site = env.siteUrl;
-  const sample = { naam: 'Sanne', bestelnummer: 'ND2612-1042', totaal: euro(2495), adres: 'Damstraat 12, Amsterdam', status: 'Onderweg', verwachte_tijd: '23:45',
-    volg_url: `${site}/bestelling/ND2612-1042`, punten: 40, saldo: 140, beloning: '€ 5 korting', account_url: `${site}/account/punten`, producten: '2× Cola 330 ml, 1× Chips paprika',
-    mandje_url: `${site}/mandje`, winkel_url: `${site}/winkel`, code: 'NACHT10', ticketnummer: 512, onderwerp: 'Vraag over bestelling', categorie: 'bestelling', id_melding: '', extra: '',
-    beheer_url: `${site}/beheer/support`, winkel: (await getSettings()).store.name, telefoon: '', site_url: site, bericht: 'Voorbeeldbericht' };
-  const { html } = renderBody(b.body.replaceAll('{{site_url}}', site), sample, { producten_tabel: '<div style="padding:12px;background:#f5f5f5;border-radius:8px;margin-bottom:16px">[productoverzicht]</div>' });
-  return c.json({ subject: b.subject.replace(/\{\{\s*(\w+)\s*\}\}/g, (_, k) => String((sample as any)[k] ?? '')), html: await wrapLayout(html, { unsubscribeUrl: '#' }) });
+  const { vars, raw } = await sampleEmail();
+  const { html } = renderBody(b.body.replaceAll('{{site_url}}', env.siteUrl), vars, raw);
+  return c.json({ subject: b.subject.replace(/\{\{\s*(\w+)\s*\}\}/g, (_, k) => String(vars[k] ?? '')), html: await wrapLayout(html, { unsubscribeUrl: '#' }) });
 });
 app.post('/email/templates/:key/test', async (c) => {
   const u = requireAdmin(c);
   const t = await one<any>(`select key from email_templates where key = $1`, [c.req.param('key')]);
   if (!t) throw notFound();
-  const m = await queueEmail({ templateKey: t.key, to: u.email, vars: { naam: u.name.split(' ')[0] || 'test', bestelnummer: 'TEST-0000', totaal: euro(1234) }, rawVars: { producten_tabel: '' }, force: true });
+  const { vars, raw } = await sampleEmail(u.name.split(' ')[0] || 'test');
+  // Test mails go only to the signed-in admin's own address. Auth templates get a dummy link (it does nothing).
+  const m = await queueEmail({ templateKey: t.key, to: u.email, vars, rawVars: raw, force: true });
   // Marketing templates are never sent without consent, also not as a test to a staff address.
   await sendSoon([m?.id]);
   const r = m ? await one<any>(`select status, error from email_logs where id = $1`, [m.id]) : null;
   return c.json({ ok: true, to: u.email, status: r?.status ?? null, error: r?.error ?? null });
 });
+// ───── E-mailbeheer ─────
+// Messages are listed WITHOUT secure_content (the one-time links of auth e-mails are never shown to staff).
+const MSG_COLS = `m.id, m.template_key, m.to_email, m.subject, m.status, m.error, m.attempts, m.created_at, m.sent_at, m.delivered_at,
+  m.last_event, m.last_event_at, m.provider_message_id, m.customer_id, m.order_id, m.resent_from, o.number as order_number, t.name as template_name`;
+const SENT_STATUSES = `('sent','delivered','bounced','complained')`;
+
+app.get('/email/overview', async (c) => {
+  const days = Math.min(Math.max(Number(c.req.query('days') ?? 30) || 30, 1), 400);
+  const counts = (await one<any>(
+    `select count(*) filter (where status in ${SENT_STATUSES})::int sent,
+            count(*) filter (where status = 'delivered')::int delivered,
+            count(*) filter (where status = 'failed')::int failed,
+            count(*) filter (where status = 'bounced')::int bounced,
+            count(*) filter (where status = 'complained')::int complained,
+            count(*) filter (where status in ('queued','sending'))::int pending,
+            count(*) filter (where status = 'logged')::int logged,
+            count(*) filter (where status = 'skipped')::int skipped
+       from email_logs where created_at > now() - make_interval(days => $1)`, [days]))!;
+  const byType = await q(`select m.template_key, coalesce(t.name, m.template_key) as name, count(*)::int n,
+                                 count(*) filter (where m.status in ('failed','bounced','complained'))::int problems
+                            from email_logs m left join email_templates t on t.key = m.template_key
+                           where m.created_at > now() - make_interval(days => $1) group by 1, 2 order by n desc`, [days]);
+  const recent = await q(`select ${MSG_COLS} from email_logs m left join orders o on o.id = m.order_id left join email_templates t on t.key = m.template_key
+                           order by m.created_at desc limit 12`);
+  const health = (await one<any>(
+    `select (select max(received_at) from email_webhook_events) as last_webhook,
+            (select max(created_at) from email_logs where left(template_key, 5) = 'auth_') as last_auth_mail,
+            (select count(*)::int from email_logs where status = 'queued' and send_after < now() - interval '5 minutes') as stuck`))!;
+  return c.json({ days, counts, byType, recent, setup: {
+    provider: emailProviderName(), from: env.emailFrom, replyTo: env.emailReplyTo || null,
+    webhookSecret: !!env.resendWebhookSecret, hookSecret: !!env.sendEmailHookSecret,
+    lastWebhook: health.last_webhook, lastAuthMail: health.last_auth_mail, stuckQueued: health.stuck,
+    webhookUrl: `${functionsUrl()}/resend-webhook`, hookUrl: `${functionsUrl()}/auth-email`,
+  } });
+});
 app.get('/email/messages', async (c) => {
   const qs = c.req.query();
   const params: unknown[] = [];
   const where = ['true'];
-  if (qs.status) { params.push(qs.status); where.push(`m.status = $${params.length}`); }
+  if (qs.status === 'problem') where.push(`m.status in ('failed','bounced','complained')`);
+  else if (qs.status === 'pending') where.push(`m.status in ('queued','sending')`);
+  else if (qs.status) { params.push(qs.status); where.push(`m.status = $${params.length}`); }
   if (qs.template) { params.push(qs.template); where.push(`m.template_key = $${params.length}`); }
-  if (qs.q) { params.push(`%${qs.q}%`); where.push(`(m.to_email ilike $${params.length} or m.subject ilike $${params.length})`); }
-  const rows = await q(`select m.id, m.template_key, m.to_email, m.subject, m.status, m.error, m.attempts, m.created_at, m.sent_at, m.customer_id, o.number as order_number
-                          from email_logs m left join orders o on o.id = m.order_id where ${where.join(' and ')} order by m.created_at desc limit 200`, params);
+  if (qs.order) { params.push(qs.order); where.push(`(o.number = $${params.length} or m.order_id::text = $${params.length})`); }
+  if (qs.customer) {
+    params.push(qs.customer);
+    where.push(`(m.customer_id::text = $${params.length} or (m.customer_id is null and lower(m.to_email) = (select lower(email) from customers where id::text = $${params.length})))`);
+  }
+  if (qs.q) { params.push(`%${qs.q.trim()}%`); where.push(`(m.to_email ilike $${params.length} or m.subject ilike $${params.length} or o.number ilike $${params.length})`); }
+  const rows = await q(`select ${MSG_COLS} from email_logs m left join orders o on o.id = m.order_id left join email_templates t on t.key = m.template_key
+                         where ${where.join(' and ')} order by m.created_at desc limit 200`, params);
   const counts = await q(`select status, count(*)::int n from email_logs where created_at > now() - interval '30 days' group by status`);
   return c.json({ messages: rows, counts, provider: emailProviderName() });
 });
 app.get('/email/messages/:id', async (c) => {
-  const m = await one<any>(`select * from email_logs where id = $1`, [uuidParam(c)]);
+  const m = await one<any>(`select ${MSG_COLS}, m.html, m.text_body, cu.name as customer_name
+                              from email_logs m left join orders o on o.id = m.order_id left join email_templates t on t.key = m.template_key
+                              left join customers cu on cu.id = m.customer_id where m.id = $1`, [uuidParam(c)]);
   if (!m) throw notFound();
-  return c.json(m);
+  const events = m.provider_message_id
+    ? await q(`select type, received_at, payload from email_webhook_events where provider_message_id = $1 order by received_at`, [m.provider_message_id]) : [];
+  const resends = await q(`select id, status, created_at from email_logs where resent_from = $1 order by created_at`, [m.id]);
+  return c.json({ ...m, events, resends, canResend: !String(m.template_key ?? '').startsWith('auth_') && !!m.template_key });
 });
 app.post('/email/messages/:id/retry', async (c) => {
   requireAdmin(c);
   const id = uuidParam(c);
-  const r = await one(`update email_logs set status = 'queued', send_after = now(), attempts = 0 where id = $1 and status = 'failed' returning id`, [id]);
-  if (!r) throw conflict('Alleen mislukte berichten kunnen opnieuw worden verstuurd.');
+  const r = await one(`update email_logs set status = 'queued', send_after = now(), attempts = 0 where id = $1 and status = 'failed' and secure_content is null
+                         and left(coalesce(template_key, ''), 5) <> 'auth_' returning id`, [id]);
+  if (!r) throw conflict('Alleen mislukte berichten (geen inlog- of bevestigingsmails) kunnen opnieuw worden geprobeerd.');
   await sendSoon([id]);
   return c.json({ ok: true });
+});
+// Manual resend: a NEW message with the same content and recipient. Only an e-mail is sent: no status change, no
+// points, no refund — the business action behind the original happened once and is not repeated. Auth e-mails cannot
+// be resent (their link is single-use and not stored); the customer requests a new one on the website.
+app.post('/email/messages/:id/resend', async (c) => {
+  const u = requireAdmin(c);
+  const m = await one<any>(`select * from email_logs where id = $1`, [uuidParam(c)]);
+  if (!m) throw notFound();
+  if (!m.template_key || m.template_key.startsWith('auth_')) {
+    throw conflict('Inlog- en bevestigingsmails kun je niet opnieuw versturen: de link is eenmalig. Laat de klant op de website een nieuwe aanvragen.');
+  }
+  await rateLimit(`email-resend:${m.id}`, 3, 3600);
+  const r = await queueEmail({ templateKey: m.template_key, to: m.to_email, customerId: m.customer_id, orderId: m.order_id,
+    vars: m.vars ?? {}, rawVars: m.raw_vars ?? {}, force: true, resentFrom: m.id });
+  if (!r) throw conflict('Het bericht kon niet opnieuw in de wachtrij worden gezet.');
+  await sendSoon([r.id]);
+  await audit(u.id, 'email.resend', 'email', m.id, { newId: r.id, template: m.template_key });
+  const out = await one<any>(`select id, status, error from email_logs where id = $1`, [r.id]);
+  return c.json(out);
 });
 
 // ───────────── Support ─────────────

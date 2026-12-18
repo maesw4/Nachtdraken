@@ -8,10 +8,9 @@ import { z } from 'zod';
 import { one, q } from '../_shared/db.ts';
 import { badRequest, conflict } from '../_shared/errors.ts';
 import { audit, body, createApp, rateLimit, requireAdmin, serve } from '../_shared/http.ts';
-import { queueEmail, processEmailQueue } from '../_shared/email.ts';
+import { emailProviderName, queueEmail, processEmailQueue } from '../_shared/email.ts';
 import { segmentSql } from '../_shared/crm.ts';
 import { getSettings } from '../_shared/settings.ts';
-import { env } from '../_shared/env.ts';
 
 const app = createApp('send-marketing-email');
 
@@ -46,7 +45,7 @@ app.post('/', async (c) => {
   await audit(u.id, 'email.campaign', 'email', key, { segment: b.segment, recipients: recipients.length, subject: b.subject });
   // Send the first batch now; the rest goes out with the scheduled e-mail job (every minute).
   const first = await processEmailQueue(25);
-  return c.json({ recipients: recipients.length, queued, sentNow: first.sent, provider: env.resendApiKey ? 'resend' : 'log' });
+  return c.json({ recipients: recipients.length, queued, sentNow: first.sent, provider: emailProviderName() });
 });
 
 export default serve(app);

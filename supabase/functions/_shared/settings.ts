@@ -29,7 +29,7 @@ export const DEFAULT_SETTINGS: Settings = {
     days: [0, 1, 2, 3, 4, 5, 6].map((day) => ({ day, open: '18:00', close: day === 5 || day === 6 ? '05:00' : '04:00', closed: false })),
     lastOrderMinutesBeforeClose: 15,
   },
-  delivery: { originLat: 52.3676, originLng: 4.9041, freeDeliveryFromCents: 3500, outOfAreaMessage: 'We bezorgen nog niet op dit adres. We breiden ons gebied regelmatig uit!' },
+  delivery: { originLat: 52.3676, originLng: 4.9041, freeDeliveryFromCents: 0, outOfAreaMessage: 'We bezorgen nog niet op dit adres. We breiden ons gebied regelmatig uit!' },
   loyalty: { enabled: true, welcomePoints: 25, rewardReminderEnabled: true, awardOn: 'paid' },
   crm: { vipSpentCents: 25000, vipOrders: 10, inactiveDays: 45, newDays: 30, highSpendAovCents: 4000 },
   homepage: {

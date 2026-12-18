@@ -4,13 +4,13 @@
 import { one, q, tx, type Db } from './db.ts';
 import { env } from './env.ts';
 import { badRequest, conflict, forbidden, HttpError, notFound } from './errors.ts';
-import { amsterdamParts, euro, timeOnly } from './format.ts';
+import { amsterdamParts, dateTime, euro, timeOnly } from './format.ts';
 import { newToken, sha256 } from './security.ts';
 import { coverageFor, GeocoderUnavailable, lookupAddress } from './delivery.ts';
-import { itemsTableHtml, queueEmail, sendSoon } from './email.ts';
+import { infoTable, itemsTable, queueEmail, sendSoon } from './email.ts';
 import { applyPoints, awardOrderPoints, reversePoints } from './loyalty.ts';
 import { logEvent, resolveOrderCustomer } from './crm.ts';
-import { activeProvider, createProviderPayment, fetchPaymentStatus, refundPayment, type PayStatus } from './payments.ts';
+import { activeProvider, createProviderPayment, fetchPaymentStatus, fetchProviderRefunds, refundPayment, type PayStatus } from './payments.ts';
 import { priceCart } from './pricing.ts';
 import { getSettings, openingState } from './settings.ts';
 import type { AuthUser } from './http.ts';
@@ -178,28 +178,50 @@ async function releaseReservations(c: Db, orderId: string, actor: string | null)
   await c.query(`update loyalty_redemptions set status = 'active', order_id = null where order_id = $1 and status = 'reserved'`, [orderId]);
 }
 
+export const PAY_METHOD_LABELS: Record<string, string> = { ideal: 'iDEAL', creditcard: 'Creditcard', applepay: 'Apple Pay', bancontact: 'Bancontact', test: 'Testbetaling' };
+const PAY_STATUS_LABELS: Record<string, string> = { paid: 'Betaald', open: 'Nog niet betaald', refunded: 'Terugbetaald', partially_refunded: 'Deels terugbetaald', canceled: 'Geannuleerd', failed: 'Mislukt', expired: 'Verlopen' };
+
+/** Everything the order e-mails can show. Tables come as raw html (+ a __text twin for the plain-text version). */
 export async function orderEmailVars(orderId: string) {
-  const o = (await one<any>(`select * from orders where id = $1`, [orderId]))!;
-  const items = await q<any>(`select name, qty, line_total_cents from order_items where order_id = $1 order by id`, [orderId]);
+  const o = (await one<any>(`select o.*, dc.code as discount_code from orders o left join discount_codes dc on dc.id = o.discount_code_id where o.id = $1`, [orderId]))!;
+  const items = await q<any>(`select name, unit_label, qty, unit_price_cents, line_total_cents from order_items where order_id = $1 order by id`, [orderId]);
+  const pay = await one<any>(`select method, amount_cents, updated_at from payments where order_id = $1 and status = 'paid' order by created_at desc limit 1`, [orderId]);
   const totals = [
     { label: 'Producten', cents: o.items_total_cents },
-    ...(o.code_discount_cents ? [{ label: 'Kortingscode', cents: -o.code_discount_cents }] : []),
+    ...(o.code_discount_cents ? [{ label: `Kortingscode${o.discount_code ? ` ${o.discount_code}` : ''}`, cents: -o.code_discount_cents }] : []),
     ...(o.reward_discount_cents ? [{ label: 'Spaarpunten-korting', cents: -o.reward_discount_cents }] : []),
     ...(o.deposit_total_cents ? [{ label: 'Statiegeld', cents: o.deposit_total_cents }] : []),
-    { label: 'Bezorgkosten', cents: o.delivery_fee_cents },
+    { label: o.delivery_fee_cents ? 'Bezorgkosten' : 'Bezorgkosten (gratis)', cents: o.delivery_fee_cents },
     { label: 'Totaal', cents: o.total_cents, bold: true },
   ];
+  const adres = `${o.street} ${o.house_number}${o.addition ? '-' + o.addition : ''}, ${o.city}`;
+  const eta = o.estimated_delivery_at ? timeOnly(o.estimated_delivery_at) : '';
+  const method = PAY_METHOD_LABELS[pay?.method ?? o.payment_method] ?? (pay?.method ?? o.payment_method ?? '');
+  const products = itemsTable(items, totals);
+  const info = infoTable([
+    ['Bestelnummer', o.number], ['Besteld op', dateTime(o.created_at)],
+    ['Betaalstatus', `${PAY_STATUS_LABELS[o.payment_status] ?? o.payment_status}${method ? ` (${method})` : ''}`],
+    ['Bezorgadres', adres], ['Verwachte bezorging', eta ? `rond ${eta}` : ''],
+  ]);
+  const payInfo = infoTable([
+    ['Bestelnummer', o.number], ['Betaald bedrag', euro(pay?.amount_cents ?? o.total_cents)], ['Betaalmethode', method],
+    ['Datum', pay ? dateTime(pay.updated_at) : ''], ['Status', 'Betaling geslaagd'],
+  ]);
   return {
     order: o,
     vars: {
-      naam: o.contact_name.split(' ')[0], bestelnummer: o.number, totaal: euro(o.total_cents),
-      adres: `${o.street} ${o.house_number}${o.addition ? '-' + o.addition : ''}, ${o.city}`,
-      status: STATUS_LABELS[o.status] ?? o.status,
-      verwachte_tijd: o.estimated_delivery_at ? timeOnly(o.estimated_delivery_at) : '',
-      volg_url: trackingUrl(o.number), punten: o.points_to_earn, extra: '',
+      naam: o.contact_name.split(' ')[0], bestelnummer: o.number, totaal: euro(o.total_cents), adres,
+      status: STATUS_LABELS[o.status] ?? o.status, verwachte_tijd: eta,
+      bezorgmoment: eta ? `We verwachten rond **${eta}** bij je te zijn.` : '',
+      volg_url: trackingUrl(o.number), winkel_url: `${env.siteUrl}/winkel`, punten: o.points_to_earn, extra: '',
+      betaalmethode: method,
       id_melding: o.contains_age_restricted ? 'Je bestelling bevat 18+-producten. Onze bezorger vraagt aan de deur om een geldig identiteitsbewijs. Zonder geldig ID kunnen we deze producten niet afgeven.' : '',
     } as Record<string, string | number>,
-    raw: { producten_tabel: itemsTableHtml(items, totals) },
+    raw: {
+      producten_tabel: products.html, producten_tabel__text: products.text,
+      bestelinfo: info.html, bestelinfo__text: info.text,
+      betaalinfo: payInfo.html, betaalinfo__text: payInfo.text,
+    } as Record<string, string>,
   };
 }
 
@@ -214,19 +236,68 @@ export async function queueOrderConfirmation(orderId: string) {
   return [a?.id, b?.id];
 }
 
-/** Queues the status e-mail for the order's current status, when that status is configured to notify. */
-export async function queueOrderUpdate(orderId: string, status: string, extra = '') {
+/** Each step of the order has its own template. */
+const STATUS_TEMPLATES: Record<string, string> = {
+  preparing: 'order_preparing', out_for_delivery: 'order_out_for_delivery', delivered: 'delivery_confirmation', cancelled: 'order_cancelled',
+};
+
+/**
+ * Queues the e-mail for a status the order has just reached. Called by the backend right after the status change was
+ * committed (never by the browser). The dedupe key makes it once per order and status: a second click, a retried
+ * request or a repeated webhook finds the existing row and sends nothing.
+ */
+export async function queueOrderUpdate(orderId: string, status: string, extraVars: Record<string, string> = {}) {
   const { order, vars, raw } = await orderEmailVars(orderId);
-  if (status === 'delivered') {
-    const r = await queueEmail({ templateKey: 'delivery_confirmation', to: order.contact_email, customerId: order.customer_id, orderId, vars, rawVars: raw, dedupeKey: `delivered:${orderId}` });
-    return [r?.id];
+  let key = STATUS_TEMPLATES[status];
+  if (!key) {
+    // Statuses without their own template (e.g. "Klaar voor bezorging") use the generic one, if chosen in its config.
+    const t = await one<any>(`select config from email_templates where key = 'order_status'`);
+    if (!((t?.config?.statuses ?? []) as string[]).includes(status)) return [];
+    key = 'order_status';
   }
-  const t = await one<any>(`select config from email_templates where key = 'order_status'`);
-  const statuses: string[] = t?.config?.statuses ?? ['out_for_delivery', 'cancelled'];
-  if (!statuses.includes(status)) return [];
-  const r = await queueEmail({ templateKey: 'order_status', to: order.contact_email, customerId: order.customer_id, orderId,
-    vars: { ...vars, status: STATUS_LABELS[status] ?? status, extra }, rawVars: raw, dedupeKey: `status:${orderId}:${status}` });
+  const r = await queueEmail({ templateKey: key, to: order.contact_email, customerId: order.customer_id, orderId,
+    vars: { ...vars, status: STATUS_LABELS[status] ?? status, ...extraVars }, rawVars: raw,
+    dedupeKey: status === 'delivered' ? `delivered:${orderId}` : `status:${orderId}:${status}` });
   return [r?.id];
+}
+
+/**
+ * "Terugbetaling verwerkt" — only for refunds the payment provider reports as done ("refunded"), once per refund.
+ * Called after every refund we start and from the payment webhook (Mollie calls it when a refund changes).
+ */
+export async function notifyConfirmedRefunds(orderId: string) {
+  const refunds = await q<any>(`select r.*, p.method from payment_refunds r join payments p on p.id = r.payment_id
+                                  where r.order_id = $1 and r.status = 'refunded' order by r.created_at`, [orderId]);
+  if (!refunds.length) return [];
+  const { order, vars } = await orderEmailVars(orderId);
+  const ids: (string | undefined)[] = [];
+  for (const r of refunds) {
+    const method = PAY_METHOD_LABELS[r.method ?? ''] ?? r.method ?? '';
+    const info = infoTable([['Bestelnummer', order.number], ['Teruggestort', euro(r.amount_cents)], ['Naar', method ? `je ${method}-rekening` : 'de rekening waarmee je betaalde'],
+      ['Verwerkt op', dateTime(r.confirmed_at ?? r.updated_at)]]);
+    const m = await queueEmail({ templateKey: 'refund_processed', to: order.contact_email, customerId: order.customer_id, orderId,
+      vars: { ...vars, bedrag: euro(r.amount_cents) }, rawVars: { betaalinfo: info.html, betaalinfo__text: info.text },
+      dedupeKey: `refund_processed:${r.provider_refund_id}` });
+    ids.push(m?.id);
+  }
+  await sendSoon(ids);
+  return ids;
+}
+
+/** Brings our refund rows in line with the provider (Mollie). Refunds made in the Mollie dashboard are picked up too. */
+export async function syncRefunds(providerPaymentId: string) {
+  const list = await fetchProviderRefunds(providerPaymentId);
+  if (!list.length) return;
+  const pay = await one<any>(`select id, order_id from payments where provider_payment_id = $1`, [providerPaymentId]);
+  if (!pay) return;
+  for (const r of list) {
+    await q(`insert into payment_refunds (order_id, payment_id, provider_refund_id, amount_cents, status, description, confirmed_at)
+             values ($1,$2,$3,$4,$5,$6, case when $5 = 'refunded' then now() end)
+             on conflict (provider_refund_id) do update set status = excluded.status, updated_at = now(),
+               confirmed_at = case when excluded.status = 'refunded' then coalesce(payment_refunds.confirmed_at, now()) else payment_refunds.confirmed_at end`,
+      [pay.order_id, pay.id, r.id, r.amountCents, r.status, r.description.slice(0, 300)]);
+  }
+  await notifyConfirmedRefunds(pay.order_id);
 }
 
 async function notifyPointsEarned(customerId: string, orderId: string, earned: number) {
@@ -245,7 +316,10 @@ async function notifyPointsEarned(customerId: string, orderId: string, earned: n
 /** Fetches the real status from the provider and applies it. Used by the webhook and the return page. Idempotent. */
 export async function syncPayment(providerPaymentId: string) {
   const st = await fetchPaymentStatus(providerPaymentId);
-  return applyPaymentStatus(providerPaymentId, st.status, st.method, st.raw);
+  const outcome = await applyPaymentStatus(providerPaymentId, st.status, st.method, st.raw);
+  // Mollie also calls the payment webhook when one of its refunds becomes processing / refunded / failed.
+  await syncRefunds(providerPaymentId);
+  return outcome;
 }
 
 export async function applyPaymentStatus(providerPaymentId: string, status: PayStatus, method: string | null, raw: object = {}) {
@@ -342,7 +416,7 @@ export async function changeStatus(orderId: string, next: string, userId: string
 }
 
 export async function recordIdCheck(orderId: string, result: 'gecontroleerd' | 'geweigerd', userId: string) {
-  return tx(async (c) => {
+  const out = await tx(async (c) => {
     const o = await one<any>(`select * from orders where id = $1 for update`, [orderId], c);
     if (!o) throw notFound();
     if (o.id_check_status !== 'vereist') throw conflict('Voor deze bestelling is geen ID-controle (meer) nodig.');
@@ -372,6 +446,8 @@ export async function recordIdCheck(orderId: string, result: 'gecontroleerd' | '
     await logEvent(c, o.customer_id, 'bestelling', `${o.number}: ${note}${refunded ? ` — ${euro(refunded)} terugbetaald` : ''}`, { orderId });
     return { refunded };
   });
+  if (out.refunded) await notifyConfirmedRefunds(orderId);
+  return out;
 }
 
 /** Cancel an order (any status before delivered). Paid orders are refunded in full; points are returned/taken back. */
@@ -408,14 +484,20 @@ export async function cancelOrder(orderId: string, reason: string, userId: strin
     await logEvent(c, o.customer_id, 'bestelling', `${o.number} geannuleerd${refunded ? ` — ${euro(refunded)} terugbetaald` : ''}`, { orderId, reason });
     return { refunded, wasPaid: refunded > 0 };
   });
-  const ids = await queueOrderUpdate(orderId, 'cancelled', res.wasPaid ? `Het bedrag van ${euro(res.refunded)} storten we terug; dit duurt meestal 1–3 werkdagen.` : '');
+  const ids = await queueOrderUpdate(orderId, 'cancelled', {
+    reden: reason.trim() ? `**Reden:** ${reason.trim()}` : '',
+    terugbetaling: res.wasPaid
+      ? `Je had al betaald. Het volledige bedrag van **${euro(res.refunded)}** storten we terug naar de rekening waarmee je betaalde. Zodra de terugbetaling is verwerkt, krijg je daarvan een aparte bevestiging.`
+      : 'Je hebt niets betaald, dus er wordt ook niets afgeschreven.',
+  });
   await sendSoon(ids);
+  await notifyConfirmedRefunds(orderId);
   return res;
 }
 
 /** Refund (part of) an order, e.g. after a complaint. Earned points are taken back pro rata. */
 export async function refundOrder(orderId: string, amountCents: number, reason: string, userId: string, restock = false) {
-  return tx(async (c) => {
+  const out = await tx(async (c) => {
     const o = await one<any>(`select * from orders where id = $1 for update`, [orderId], c);
     if (!o) throw notFound();
     const pay = await one<any>(`select * from payments where order_id = $1 and status = 'paid' order by created_at desc limit 1 for update`, [orderId], c);
@@ -445,6 +527,11 @@ export async function refundOrder(orderId: string, amountCents: number, reason: 
     await logEvent(c, o.customer_id, 'betaling', `${euro(amountCents)} terugbetaald voor ${o.number}: ${reason}${restocked ? ' (producten terug in voorraad)' : ''}`, { orderId });
     return { refunded: amountCents, pointsReversed: pointsTaken, restocked };
   });
+  // The customer hears about it only once the provider confirms the refund (immediately for test payments; for Mollie
+  // via the payment webhook, see syncRefunds).
+  await notifyConfirmedRefunds(orderId);
+  const st = await one<any>(`select status from payment_refunds where order_id = $1 order by created_at desc limit 1`, [orderId]);
+  return { ...out, refundStatus: st?.status ?? null };
 }
 
 /** Expire orders that were never paid (e.g. abandoned at the bank page). */

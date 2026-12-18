@@ -86,6 +86,9 @@ const AUTH_CODES: Record<string, string> = {
   otp_expired: 'Deze link is verlopen of al gebruikt. Vraag een nieuwe aan.',
   same_password: 'Kies een ander wachtwoord dan je huidige.',
   user_banned: 'Inloggen is voor dit account niet mogelijk. Neem contact met ons op.',
+  // Send Email Hook (our auth-email function → Resend) did not answer in time.
+  hook_timeout: 'We konden de e-mail niet op tijd versturen. Probeer het over een paar minuten opnieuw.',
+  hook_timeout_after_retry: 'We konden de e-mail niet op tijd versturen. Probeer het over een paar minuten opnieuw.',
 };
 const AUTH_ERRORS: [RegExp, string][] = [
   [/invalid login credentials/i, AUTH_CODES.invalid_credentials],
@@ -181,6 +184,8 @@ async function authCall(method: string, path: string, b: any): Promise<any> {
         const type = ['signup', 'email', 'email_change', 'invite'].includes(b.type) ? b.type : 'email';
         const { error } = await supabase.auth.verifyOtp({ token_hash: String(b.tokenHash), type });
         if (error) throw authError(error);
+        // Welcome e-mail (queued by the database on verification): ask for it now. Best effort, the scheduled job sends it otherwise.
+        if (type === 'signup') fn('POST', 'account', '/welcome-mail', {}).catch(() => {});
       } else {
         const { data } = await supabase.auth.getSession();
         if (!data.session) throw new ApiError(400, 'Deze link is verlopen of al gebruikt. Vraag een nieuwe aan.');

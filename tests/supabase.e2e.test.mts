@@ -233,7 +233,7 @@ test('guest: cart → delivery check → checkout → test payment → order pag
   const wrongMail = await call(null, 'GET', `get-order/${r1.data.number}?email=iemand@example.com`);
   assert.equal(wrongMail.status, 404);
   const mails = (await db.query(`select template_key, status from email_logs where order_id = (select id from orders where number = $1)`, [r1.data.number])).rows;
-  assert.ok(mails.some((m) => m.template_key === 'order_confirmation' && ['logged', 'queued'].includes(m.status)), JSON.stringify(mails));
+  assert.ok(mails.some((m) => m.template_key === 'order_confirmation' && ['sent', 'logged', 'queued'].includes(m.status)), JSON.stringify(mails));
   const cartAfter = await call(g, 'GET', 'cart');
   assert.equal(cartAfter.data.totals.lines.length, 0, 'cart emptied after payment');
   guestOrder = r1.data;
@@ -394,7 +394,8 @@ test('staff: order status flow, ID check, notes, e-mails', async () => {
   assert.ok(!JSON.stringify(view.data).includes('vriendelijk'), 'internal notes never reach the customer');
   const mails = (await db.query(`select template_key from email_logs where order_id = (select id from orders where number = $1)`, [o])).rows.map((r) => r.template_key);
   assert.ok(mails.includes('delivery_confirmation'), mails.join(','));
-  assert.ok(mails.includes('order_status'), mails.join(','));
+  // Every step has its own e-mail, each exactly once.
+  for (const k of ['order_preparing', 'order_out_for_delivery']) assert.equal(mails.filter((x) => x === k).length, 1, `${k}: ${mails.join(',')}`);
   // Staff are not admins.
   assert.equal((await call(staff, 'POST', `refund-order/${o}`, { amountCents: 100, reason: 'Test' })).status, 403);
   assert.equal((await call(staff, 'PUT', 'admin-management/settings/loyalty', { enabled: true, welcomePoints: 1, rewardReminderEnabled: true, awardOn: 'paid' })).status, 403);
@@ -403,8 +404,9 @@ test('staff: order status flow, ID check, notes, e-mails', async () => {
 
 test('admin: partial refund with idempotency; points reversed pro rata', async () => {
   const admin = await adminActor();
-  const slug = Object.keys(products).find((s) => products[s].points > 0 && (products[s].stock == null || products[s].stock > 10))!;
-  await fillCart(B, [[slug, 4]]);
+  // Deterministic choice (the products map has no fixed order) and enough to pass the minimum order amount.
+  const slug = Object.keys(products).sort().find((s) => products[s].points > 0 && (products[s].stock == null || products[s].stock > 20))!;
+  await fillCart(B, [[slug, Math.max(4, qtyFor(slug))]]);
   const start = await balance(B.userId!);
   const o = await checkoutAndPay(B, B.email!);
   const ord = await one(`select id, total_cents, points_to_earn from orders where number = $1`, [o.number]);
@@ -430,7 +432,7 @@ test('admin: dashboard, catalogue CRUD, settings, audit log', async () => {
   const d = await call(admin, 'GET', 'admin-management/dashboard?days=30');
   assert.equal(d.status, 200);
   assert.ok(d.data.orders >= 1);
-  assert.deepEqual(d.data.integrations, { payments: 'test', email: 'log' });
+  assert.deepEqual(d.data.integrations, { payments: 'test', email: gw.MAIL_MODE });
   const cats = await call(admin, 'GET', 'admin-management/categories');
   const p = await call(admin, 'POST', 'admin-management/products', {
     name: 'Testproduct Nachtsnack', description: 'Test', categoryId: cats.data.categories[0].id, priceCents: 249, promoPriceCents: 199,
@@ -827,4 +829,308 @@ test('auth: signing up again with an existing address is recognisable (no second
   assert.equal(error, null);
   assert.deepEqual(data.user?.identities, [], 'existing address → user without identities (the website shows "account bestaat al")');
   assert.equal((await one(`select count(*)::int n from auth.users where lower(email) = 'anna@example.com'`)).n, 1);
+});
+
+// ═════════════ E-mail system (Resend) ═════════════
+// The harness runs the real path: Auth → Send Email Hook (auth-email) → imitation Resend API (/__resend), and the
+// order flow → email_logs → worker → imitation Resend. Recipients "ongeldig…" (422) and "tijdelijk…" (503 once) and
+// POST /__harness/resend-down steer failures. Nothing is sent to a real address.
+const resendOutbox = async (to?: string) => ((await (await fetch(`${gw.BASE}/__harness/resend`)).json()) as any[]).filter((m) => !to || m.to === to);
+const emailLib = () => import('../supabase/functions/_shared/email.ts');
+const ordersLib = () => import('../supabase/functions/_shared/orders.ts');
+const mailRows = async (number: string) => (await db.query(
+  `select template_key, status, subject from email_logs where order_id = (select id from orders where number = $1) order by created_at`, [number])).rows;
+async function resendEvent(type: string, emailId: string, extra: object = {}, opts: { id?: string; ts?: number; secret?: string } = {}) {
+  const body = JSON.stringify({ type, created_at: new Date().toISOString(), data: { email_id: emailId, to: ['x@example.com'], ...extra } });
+  const id = opts.id ?? `msg_${crypto.randomUUID()}`, ts = opts.ts ?? Math.floor(Date.now() / 1000);
+  const r = await fetch(`${gw.BASE}/functions/v1/resend-webhook`, { method: 'POST', body,
+    headers: { 'content-type': 'application/json', 'svix-id': id, 'svix-timestamp': String(ts), 'svix-signature': gw.signWebhook(opts.secret ?? gw.RESEND_WEBHOOK_SECRET, id, ts, body) } });
+  return { status: r.status, data: await r.json().catch(() => null), id };
+}
+const anyProduct = () => Object.keys(products).find((s) => s.startsWith('red-bull')) ?? Object.keys(products)[0]!;
+async function paidGuestOrder(email: string) {
+  const g: Actor = { sb: client() };
+  await fillCart(g, [[anyProduct(), qtyFor(anyProduct())]]);
+  return checkoutAndPay(g, email);
+}
+
+test('email: sign-up sends a branded verification mail through Resend; the link is Supabase\'s and is never stored readable', async () => {
+  const email = 'noor.bakker@example.com';
+  const sb = client();
+  const { error } = await sb.auth.signUp({ email, password: 'noor-wachtwoord-1', options: { data: { name: 'Noor Bakker' } } });
+  assert.equal(error, null);
+  const [sent] = await resendOutbox(email);
+  assert.ok(sent, 'delivered to Resend');
+  assert.equal(sent.subject, 'Bevestig je e-mailadres – Nachtdraken');
+  const hash = (await (await fetch(`${gw.BASE}/__harness/mail`)).json()).filter((m: any) => m.to === email).at(-1).tokenHash;
+  assert.ok(sent.html.includes(`/account/verifieren?token_hash=${hash}&amp;type=signup`), 'button links to our verify page with Supabase\'s token');
+  assert.ok(sent.text.includes(`token_hash=${hash}`), 'plain-text version has the link');
+  for (const s of ['Welkom bij Nachtdraken!', 'E-mailadres bevestigen', 'Hoi Noor', '1 uur geldig', 'nachtdraken-logo-email-on-dark.png']) assert.ok(sent.html.includes(s), s);
+  if (gw.MAIL_MODE === 'resend') assert.match(sent.idempotencyKey, /^nd-/, 'idempotency key sent');
+  else {
+    assert.equal(sent.from, 'Nachtdraken <nachtdraken.test@gmail.example>', 'SMTP: sender is the mailbox itself');
+    assert.equal(sent.replyTo, 'info@outlook.example', 'replies go to the reply-to address');
+  }
+  const log = await one(`select * from email_logs where to_email = $1 and template_key = 'auth_signup'`, [email]);
+  assert.equal(log.status, 'sent');
+  assert.equal(log.provider_message_id, sent.id);
+  assert.equal(log.secure_content, null, 'real content wiped after sending');
+  assert.ok(!log.html.includes(hash) && !log.text_body.includes(hash), 'the log never holds the token');
+  assert.equal((await one(`select count(*)::int n from email_logs where to_email = $1 and template_key = 'welcome'`, [email])).n, 0, 'no welcome before verification');
+
+  const v = await sb.auth.verifyOtp({ token_hash: hash, type: 'signup' });
+  assert.equal(v.error, null);
+  const me: Actor = { sb: authed(v.data.session!.access_token), token: v.data.session!.access_token };
+  assert.equal((await one(`select status from email_logs where to_email = $1 and template_key = 'welcome'`, [email])).status, 'queued');
+  const w = await call(me, 'POST', 'account/welcome-mail', {});
+  assert.equal(w.data.sent, true);
+  const welcome = (await resendOutbox(email)).filter((m) => m.subject === 'Welkom bij Nachtdraken!');
+  assert.equal(welcome.length, 1);
+  for (const s of ['Zo werkt sparen', '25 spaarpunten', 'Begin met shoppen', '€ 5 korting voor 100 punten']) assert.ok(welcome[0].html.includes(s), s);
+  // Once per customer: asking again, or the address being "confirmed" again, sends nothing new.
+  assert.equal((await call(me, 'POST', 'account/welcome-mail', {})).data.sent, false);
+  await db.query(`update auth.users set email_confirmed_at = null where lower(email) = $1`, [email]);
+  await db.query(`update auth.users set email_confirmed_at = now() where lower(email) = $1`, [email]);
+  assert.equal((await one(`select count(*)::int n from email_logs where to_email = $1 and template_key = 'welcome'`, [email])).n, 1);
+
+  await login(email, 'noor-wachtwoord-1');
+  const reset = await client().auth.resetPasswordForEmail(email, { redirectTo: `${ORIGIN}/wachtwoord-herstellen` });
+  assert.equal(reset.error, null);
+  const r = (await resendOutbox(email)).find((m) => m.subject === 'Stel een nieuw wachtwoord in – Nachtdraken');
+  assert.ok(r && /\/wachtwoord-herstellen\?token_hash=[0-9a-f]+&amp;type=recovery/.test(r.html), 'reset mail with Supabase recovery link');
+});
+
+test('email: Send Email Hook refuses unsigned calls; a failed send fails the sign-up instead of pretending', async () => {
+  const body = JSON.stringify({ user: { email: 'x@example.com' }, email_data: { email_action_type: 'signup', token_hash: 'abc' } });
+  const ts = Math.floor(Date.now() / 1000);
+  const bad = await fetch(`${gw.BASE}/functions/v1/auth-email`, { method: 'POST', body, headers: { 'webhook-id': 'm1', 'webhook-timestamp': String(ts), 'webhook-signature': 'v1,AAAA' } });
+  assert.equal(bad.status, 401);
+  const old = await fetch(`${gw.BASE}/functions/v1/auth-email`, { method: 'POST', body,
+    headers: { 'webhook-id': 'm1', 'webhook-timestamp': String(ts - 3600), 'webhook-signature': gw.signWebhook(gw.HOOK_SECRET, 'm1', ts - 3600, body) } });
+  assert.equal(old.status, 401, 'replayed (old) request refused');
+  const { error } = await client().auth.signUp({ email: 'ongeldig.adres@example.com', password: 'wachtwoord-123', options: { data: { name: 'X' } } });
+  assert.ok(error, 'Resend refused the address → sign-up reports an error');
+  assert.match(error!.message, /error sending confirmation email/i, 'the website maps this to a Dutch message');
+  assert.equal((await one(`select status from email_logs where to_email = 'ongeldig.adres@example.com'`)).status, 'failed');
+});
+
+test('email: Resend outage during sign-up → mail queued and delivered later, link intact', async () => {
+  await fetch(`${gw.BASE}/__harness/resend-down`, { method: 'POST', body: JSON.stringify({ down: true }) });
+  const email = 'storing@example.com';
+  const { error } = await client().auth.signUp({ email, password: 'wachtwoord-123', options: { data: { name: 'Sam' } } });
+  await fetch(`${gw.BASE}/__harness/resend-down`, { method: 'POST', body: JSON.stringify({ down: false }) });
+  assert.equal(error, null, 'temporary trouble does not block the sign-up');
+  const row = await one(`select * from email_logs where to_email = $1`, [email]);
+  assert.equal(row.status, 'queued');
+  assert.ok(row.secure_content, 'kept for the retry');
+  assert.equal((await resendOutbox(email)).length, 0);
+  await db.query(`update email_logs set send_after = now() where id = $1`, [row.id]);
+  await (await emailLib()).processEmailQueue(10, [row.id]);
+  const [sent] = await resendOutbox(email);
+  const hash = (await (await fetch(`${gw.BASE}/__harness/mail`)).json()).filter((m: any) => m.to === email).at(-1).tokenHash;
+  assert.ok(sent.html.includes(hash), 'retried mail carries the real link');
+  const after = await one(`select status, secure_content, html from email_logs where id = $1`, [row.id]);
+  assert.equal(after.status, 'sent');
+  assert.equal(after.secure_content, null);
+  assert.ok(!after.html.includes(hash));
+});
+
+test('email: order steps — each e-mail once, payment mails only after the confirmed payment', async () => {
+  const g: Actor = { sb: client() };
+  await fillCart(g, [[anyProduct(), qtyFor(anyProduct())]]);
+  const r = await call(g, 'POST', 'create-order', checkoutBody('stappen@example.com'), { 'x-idempotency-key': crypto.randomUUID() });
+  assert.equal(r.status, 200);
+  assert.deepEqual(await mailRows(r.data.number), [], 'nothing before the payment is confirmed');
+  await call(null, 'POST', `test-payment/${payId(r.data.checkoutUrl)}`, { outcome: 'paid' });
+  // A repeated provider notification (webhook retry) changes nothing.
+  const { applyPaymentStatus } = await ordersLib();
+  const pid = payId(r.data.checkoutUrl).split('?')[0]!;
+  await applyPaymentStatus(pid, 'paid', 'test', {});
+  await applyPaymentStatus(pid, 'paid', 'test', {});
+  let rows = await mailRows(r.data.number);
+  assert.deepEqual(rows.filter((m) => !m.template_key.startsWith('points')).map((m) => [m.template_key, m.status]),
+    [['order_confirmation', 'sent'], ['payment_confirmation', 'sent']]);
+  const box = await resendOutbox('stappen@example.com');
+  assert.equal(box.length, 2);
+  const received = box.find((m) => m.subject.startsWith('We hebben'))!, paid = box.find((m) => m.subject.startsWith('Je betaling'))!;
+  assert.equal(received.subject, 'We hebben je bestelling ontvangen! – Nachtdraken');
+  for (const s of ['Je bestelling is binnen!', r.data.number, 'Besteld op', 'per stuk', 'Bezorgkosten', 'Totaal', 'Dam 1', 'Betaald']) assert.ok(received.html.includes(s), s);
+  assert.ok(received.text.includes('per stuk') || received.text.includes('p.st.'), 'plain-text has the products');
+  assert.equal(paid.subject, 'Je betaling is ontvangen!');
+  for (const s of ['Betaald bedrag', 'Betaalmethode', 'Betaling geslaagd']) assert.ok(paid.html.includes(s), s);
+
+  const admin = await adminActor();
+  for (const [status, subject] of [['preparing', 'We zijn met je bestelling bezig!'], ['ready', null], ['out_for_delivery', 'Je bestelling is onderweg!'], ['delivered', 'Je bestelling is bezorgd!']] as const) {
+    assert.equal((await call(admin, 'POST', `manage-order-status/${r.data.number}/status`, { status })).status, 200);
+    // A second click on the same status is refused and sends nothing.
+    assert.equal((await call(admin, 'POST', `manage-order-status/${r.data.number}/status`, { status })).status, 409);
+    if (subject) assert.equal((await resendOutbox('stappen@example.com')).filter((m) => m.subject === subject).length, 1, subject);
+  }
+  rows = await mailRows(r.data.number);
+  for (const k of ['order_preparing', 'order_out_for_delivery', 'delivery_confirmation']) assert.equal(rows.filter((m) => m.template_key === k).length, 1, k);
+  assert.ok(!rows.some((m) => m.template_key === 'order_status'), '"Klaar voor bezorging" sends nothing by default');
+  const outbox = await resendOutbox('stappen@example.com');
+  assert.ok(outbox.find((m) => m.subject === 'We zijn met je bestelling bezig!').html.includes('Je bestelling wordt klaargemaakt.'));
+  assert.ok(outbox.find((m) => m.subject === 'Je bestelling is onderweg!').html.includes('Bijna bij je!'));
+  assert.ok(outbox.find((m) => m.subject === 'Je bestelling is bezorgd!').html.includes('Geniet ervan!'));
+});
+
+test('email: cancellation mail with reason; "refund processed" only once the provider confirms it', async () => {
+  const admin = await adminActor();
+  const o = await paidGuestOrder('annuleer@example.com');
+  assert.equal((await call(admin, 'POST', `manage-order-status/${o.number}/cancel`, { reason: 'Product helaas uitverkocht' })).status, 200);
+  assert.equal((await call(admin, 'POST', `manage-order-status/${o.number}/cancel`, { reason: 'nog eens' })).status, 409);
+  const out = await resendOutbox('annuleer@example.com');
+  const cancel = out.filter((m) => m.subject === 'Je bestelling is geannuleerd');
+  assert.equal(cancel.length, 1);
+  assert.ok(cancel[0].html.includes('Product helaas uitverkocht') && cancel[0].html.includes('aparte bevestiging'));
+  const refund = out.filter((m) => m.subject === 'Je terugbetaling is verwerkt');
+  assert.equal(refund.length, 1, 'test payments are refunded at once → confirmed');
+  assert.ok(refund[0].html.includes('Teruggestort'));
+
+  // A provider that answers "pending" (as Mollie does): no mail until it reports "refunded"; then exactly one.
+  const o2 = await paidGuestOrder('mollie-refund@example.com');
+  const ord = await one(`select o.id, p.id pay from orders o join payments p on p.order_id = o.id where o.number = $1`, [o2.number]);
+  await db.query(`insert into payment_refunds (order_id, payment_id, provider_refund_id, amount_cents, status) values ($1,$2,'re_test_pending',500,'pending')`, [ord.id, ord.pay]);
+  const { notifyConfirmedRefunds } = await ordersLib();
+  await notifyConfirmedRefunds(ord.id);
+  assert.equal((await resendOutbox('mollie-refund@example.com')).filter((m) => m.subject === 'Je terugbetaling is verwerkt').length, 0, 'pending → nothing yet');
+  await db.query(`update payment_refunds set status = 'refunded', confirmed_at = now() where provider_refund_id = 're_test_pending'`);
+  await notifyConfirmedRefunds(ord.id);
+  await notifyConfirmedRefunds(ord.id);   // repeated webhook
+  assert.equal((await resendOutbox('mollie-refund@example.com')).filter((m) => m.subject === 'Je terugbetaling is verwerkt').length, 1);
+
+  // Admin partial refund via the dashboard: the response says whether the provider already confirmed it.
+  const o3 = await paidGuestOrder('deel-refund@example.com');
+  const rr = await call(admin, 'POST', `refund-order/${o3.number}`, { amountCents: 100, reason: 'Beschadigd' }, { 'x-idempotency-key': crypto.randomUUID() });
+  assert.equal(rr.status, 200, JSON.stringify(rr.data));
+  assert.equal(rr.data.refundStatus, 'refunded');
+  assert.equal((await resendOutbox('deel-refund@example.com')).filter((m) => m.subject === 'Je terugbetaling is verwerkt').length, 1);
+});
+
+test('email: permanent errors are not retried, temporary ones are; bad addresses are skipped', async () => {
+  const { queueEmail, processEmailQueue } = await emailLib();
+  const q = async (to: string) => (await queueEmail({ templateKey: 'support_received', to, vars: { naam: 'Test', ticketnummer: 1, onderwerp: 'Test' } }))!.id;
+  const perm = await q('ongeldig@example.com');
+  await processEmailQueue(5, [perm]);
+  let m = await one(`select status, attempts, error from email_logs where id = $1`, [perm]);
+  assert.equal(m.status, 'failed');
+  assert.match(m.error, /weigert/);
+  await processEmailQueue(5, [perm]);
+  assert.equal((await one(`select attempts from email_logs where id = $1`, [perm])).attempts, 1, 'not retried');
+
+  const syntax = await q('geen-adres');
+  await processEmailQueue(5, [syntax]);
+  m = await one(`select status, error from email_logs where id = $1`, [syntax]);
+  assert.deepEqual([m.status, m.error], ['failed', 'Ongeldig e-mailadres']);
+
+  const temp = await q('tijdelijk@example.com');
+  await processEmailQueue(5, [temp]);
+  m = await one(`select status, attempts, error, send_after > now() later from email_logs where id = $1`, [temp]);
+  assert.equal(m.status, 'queued');
+  assert.ok(m.later, 'retry scheduled with back-off');
+  assert.match(m.error, /Tijdelijke fout/);
+  await db.query(`update email_logs set send_after = now() where id = $1`, [temp]);
+  await processEmailQueue(5, [temp]);
+  assert.equal((await one(`select status from email_logs where id = $1`, [temp])).status, 'sent');
+  assert.equal((await resendOutbox('tijdelijk@example.com')).length, 1, 'sent exactly once');
+});
+
+test('email: Resend webhooks — signed, deduplicated, statuses only move forward, hard bounces block the address', { skip: process.env.HARNESS_MAIL === 'smtp' && 'only with Resend' }, async () => {
+  const o = await paidGuestOrder('webhook@example.com');
+  const msgs = (await db.query(`select id, provider_message_id from email_logs where order_id = (select id from orders where number = $1) and status = 'sent' order by created_at`, [o.number])).rows;
+  const [a, b] = msgs;
+  assert.equal((await resendEvent('email.delivered', a.provider_message_id, {}, { secret: 'whsec_' + Buffer.from('verkeerd-geheim-verkeerd-geheim!').toString('base64') })).status, 401);
+  assert.equal((await resendEvent('email.delivered', a.provider_message_id, {}, { ts: Math.floor(Date.now() / 1000) - 3600 })).status, 401, 'old timestamp');
+  const d1 = await resendEvent('email.delivered', a.provider_message_id);
+  assert.equal(d1.status, 200);
+  const again = await resendEvent('email.delivered', a.provider_message_id, {}, { id: d1.id });
+  assert.equal(again.data.duplicate, true, 'same svix-id → ignored');
+  assert.equal((await one(`select count(*)::int n from email_webhook_events where provider_message_id = $1`, [a.provider_message_id])).n, 1);
+  let row = await one(`select status, delivered_at from email_logs where id = $1`, [a.id]);
+  assert.equal(row.status, 'delivered');
+  assert.ok(row.delivered_at);
+
+  await resendEvent('email.bounced', b.provider_message_id, { bounce: { type: 'Permanent', subType: 'General', message: 'Mailbox does not exist' } });
+  await resendEvent('email.delivered', b.provider_message_id);   // late / out of order
+  row = await one(`select status, error from email_logs where id = $1`, [b.id]);
+  assert.equal(row.status, 'bounced', 'a late "delivered" does not undo a bounce');
+  assert.match(row.error, /permanent.*Mailbox does not exist/);
+  // The next mail to that address is not sent at all.
+  const admin = await adminActor();
+  await call(admin, 'POST', `manage-order-status/${o.number}/status`, { status: 'preparing' });
+  const prep = await one(`select status, error from email_logs where template_key = 'order_preparing' and order_id = (select id from orders where number = $1)`, [o.number]);
+  assert.equal(prep.status, 'failed');
+  assert.match(prep.error, /harde bounce/);
+});
+
+test('E-mailbeheer: overview, history per order and customer, details without secrets, safe manual resend', async () => {
+  const admin = await adminActor();
+  const ov = await call(admin, 'GET', 'admin-management/email/overview?days=30');
+  assert.equal(ov.status, 200);
+  for (const k of ['sent', 'delivered', 'failed', 'bounced', 'pending']) assert.equal(typeof ov.data.counts[k], 'number', k);
+  assert.ok(ov.data.counts.failed >= 1);
+  if (gw.MAIL_MODE === 'resend') assert.ok(ov.data.counts.delivered >= 1 && ov.data.counts.bounced >= 1);
+  assert.equal(ov.data.setup.provider, gw.MAIL_MODE);
+  assert.equal(ov.data.setup.hookSecret, true);
+
+  const o = await paidGuestOrder('beheer-mail@example.com');
+  const byOrder = await call(admin, 'GET', `admin-management/email/messages?order=${o.number}`);
+  assert.ok(byOrder.data.messages.length >= 2 && byOrder.data.messages.every((m: any) => m.order_number === o.number));
+  const noor = await one(`select id from customers where email = 'noor.bakker@example.com'`);
+  const byCustomer = await call(admin, 'GET', `admin-management/email/messages?customer=${noor.id}`);
+  const kinds = byCustomer.data.messages.map((m: any) => m.template_key);
+  assert.ok(kinds.includes('auth_signup') && kinds.includes('welcome') && kinds.includes('auth_recovery'), kinds.join(','));
+  const cust = await call(admin, 'GET', `admin-management/customers/${noor.id}`);
+  assert.ok(cust.data.emails.some((m: any) => m.template_key === 'auth_signup'), 'customer page lists the sign-up mail too');
+
+  const auth = byCustomer.data.messages.find((m: any) => m.template_key === 'auth_signup');
+  const detail = await call(admin, 'GET', `admin-management/email/messages/${auth.id}`);
+  assert.equal(detail.status, 200);
+  assert.ok(!('secure_content' in detail.data), 'secret content never leaves the server');
+  assert.ok(!/token_hash=[0-9a-f]{10,}/.test(detail.data.html), 'no usable link in the admin view');
+  assert.equal(detail.data.canResend, false);
+  assert.equal((await call(admin, 'POST', `admin-management/email/messages/${auth.id}/resend`, {})).status, 409);
+
+  const conf = byOrder.data.messages.find((m: any) => m.template_key === 'order_confirmation');
+  const before = { points: await one(`select count(*)::int n from loyalty_transactions`), status: await one(`select status, payment_status from orders where number = $1`, [o.number]) };
+  const re = await call(admin, 'POST', `admin-management/email/messages/${conf.id}/resend`, {});
+  assert.equal(re.status, 200, JSON.stringify(re.data));
+  assert.equal(re.data.status, 'sent');
+  assert.equal((await resendOutbox('beheer-mail@example.com')).filter((m) => m.subject.startsWith('We hebben je bestelling ontvangen')).length, 2);
+  assert.equal((await one(`select resent_from from email_logs where id = $1`, [re.data.id])).resent_from, conf.id);
+  assert.deepEqual({ points: await one(`select count(*)::int n from loyalty_transactions`), status: await one(`select status, payment_status from orders where number = $1`, [o.number]) }, before,
+    'resending an e-mail repeats no business action');
+
+  // Customers and visitors have no access.
+  assert.equal((await call(A, 'GET', 'admin-management/email/overview')).status, 403);
+  assert.equal((await call(null, 'GET', 'admin-management/email/overview')).status, 401);
+  const denied = async (role: string, sql: string) => {
+    await db.query('begin'); await db.query(`set local role ${role}`);
+    await assert.rejects(db.query(sql), /permission denied/, `${role}: ${sql}`);
+    await db.query('rollback');
+  };
+  for (const role of ['anon', 'authenticated']) {
+    await denied(role, `select * from payment_refunds limit 1`);
+    await denied(role, `select * from email_webhook_events limit 1`);
+    // Not even staff (who may read the log through the API) can read the one-time links of unsent auth mails.
+    await denied(role, `select secure_content from email_logs limit 1`);
+  }
+  await denied('anon', `select id from email_logs limit 1`);
+  // A signed-in customer gets no rows (RLS: staff only).
+  await db.query('begin'); await db.query(`set local role authenticated`);
+  assert.equal((await db.query(`select id from email_logs`)).rowCount, 0);
+  await db.query('rollback');
+});
+
+test('delivery: no free delivery — a large order still pays delivery costs, and no "gratis" promise is configured', async () => {
+  assert.equal((await client().rpc('get_public_config')).data.delivery.freeDeliveryFromCents, 0);
+  const g: Actor = { sb: client() };
+  const slug = Object.keys(products).sort().find((s) => products[s].price_cents >= 300 && (products[s].stock == null || products[s].stock > 30))!;
+  await fillCart(g, [[slug, Math.ceil(6000 / products[slug].price_cents)]]);
+  const t = (await call(g, 'GET', 'cart')).data.totals;
+  assert.ok(t.itemsTotalCents >= 6000, `items ${t.itemsTotalCents}`);
+  assert.ok(t.deliveryFeeCents > 0, 'delivery is charged');
+  assert.equal(t.amountToFreeDeliveryCents, 0);
+  assert.equal((await one(`select active from discount_codes where upper(code) = 'GRATISBEZORGD'`)).active, false);
 });

@@ -153,3 +153,13 @@ import_map = "./functions/import_map.json"
 enabled = true
 verify_jwt = false
 import_map = "./functions/import_map.json"
+
+# Supabase Auth "Send Email Hook" target (Authentication → Hooks). Called by Auth itself, signed with SEND_EMAIL_HOOK_SECRET.
+[functions.auth-email]
+enabled = true
+verify_jwt = false
+
+# Resend delivery webhooks (signed by Resend with RESEND_WEBHOOK_SECRET).
+[functions.resend-webhook]
+enabled = true
+verify_jwt = false

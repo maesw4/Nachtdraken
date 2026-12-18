@@ -40,12 +40,12 @@ export default function Dashboard() {
         <div className="flex gap-1 rounded-full bg-kaart p-1 shadow-[var(--shadow-card)]">
           {[7, 30, 90].map((d) => <button key={d} onClick={() => setDays(d)} className={`rounded-full px-3 py-1.5 text-sm font-semibold ${days === d ? 'bg-nacht text-white' : ''}`}>{d} dagen</button>)}
         </div>} />
-      {(data.integrations.payments !== 'mollie' || data.integrations.email !== 'resend') && (
+      {(data.integrations.payments !== 'mollie' || data.integrations.email === 'log') && (
         <div className="mb-5 rounded-2xl bg-gloed-soft p-4 text-sm">
           <strong>Nog niet live-klaar:</strong>{' '}
           {data.integrations.payments === 'test' && <>betalingen draaien in <strong>testmodus</strong> (geen MOLLIE_API_KEY, ALLOW_TEST_PAYMENTS staat aan). </>}
           {!data.integrations.payments && <>online betalen staat <strong>uit</strong>: klanten kunnen nog niet afrekenen (geen MOLLIE_API_KEY). </>}
-          {data.integrations.email !== 'resend' && <>E-mails worden <strong>niet verzonden</strong> maar alleen gelogd (geen RESEND_API_KEY). </>}
+          {data.integrations.email === 'log' && <>E-mails worden <strong>niet verzonden</strong> maar alleen gelogd (geen e-mailprovider ingesteld, zie RESEND_SETUP.md). </>}
           Zie SUPABASE_SETUP.md (stap 8).
         </div>
       )}

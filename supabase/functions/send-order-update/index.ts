@@ -1,6 +1,6 @@
 // send-order-update — status e-mail to the customer. Status changes made through manage-order-status already send
-// these automatically (for the statuses chosen in the 'order_status' template settings); this function resends the
-// update for the current status or sends a personal message about the order.
+// their own e-mail automatically (once per status); this function sends an extra update for the current status,
+// e.g. with a personal message about the order.
 //   POST /send-order-update   { order, message? }
 import { z } from 'zod';
 import { one } from '../_shared/db.ts';

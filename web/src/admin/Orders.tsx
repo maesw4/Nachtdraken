@@ -6,6 +6,7 @@ import { dateTime, euro, formatPostcode, relative, time } from '../lib/format';
 import { useDebounced } from '../lib/store';
 import { Field, Icon, Modal, PageLoader, Spinner } from '../components/ui';
 import { MoneyInput, ORDER_STATUS, PAY_STATUS, PageHead, StatusBadge, useAction } from './kit';
+import { EmailHistory } from './EmailCenter';
 
 const NEXT: Record<string, { s: string; l: string }> = {
   new: { s: 'preparing', l: 'Start klaarmaken' }, preparing: { s: 'ready', l: 'Klaar voor bezorging' },
@@ -115,7 +116,7 @@ export function OrderDetail({ isAdmin }: { isAdmin: boolean }) {
   const idCheck = useAction((r: string) => api.post(`/admin/orders/${data.order.id}/id-check`, { result: r }), { ok: 'ID-controle vastgelegd', invalidate: inv });
   const addNote = useAction(() => api.post(`/admin/orders/${data.order.id}/notes`, { body: note }), { ok: 'Notitie toegevoegd', invalidate: inv, onSuccess: () => setNote('') });
   const doCancel = useAction(() => api.post(`/admin/orders/${data.order.id}/cancel`, { reason: cancel.reason }), { ok: 'Bestelling geannuleerd', invalidate: inv, onSuccess: () => setCancel({ open: false, reason: '' }) });
-  const doRefund = useAction(() => api.post(`/admin/orders/${data.order.id}/refund`, { amountCents: refund.amount, reason: refund.reason, restock: !!refund.restock }), { ok: 'Terugbetaling verwerkt', invalidate: inv, onSuccess: () => setRefund({ open: false, amount: null, reason: '' }) });
+  const doRefund = useAction(() => api.post(`/admin/orders/${data.order.id}/refund`, { amountCents: refund.amount, reason: refund.reason, restock: !!refund.restock }), { invalidate: inv, onSuccess: (r: any) => { setRefund({ open: false, amount: null, reason: '' }); alert(r?.refundStatus && r.refundStatus !== 'refunded' ? 'Terugbetaling aangevraagd bij de betaalprovider. De klant krijgt een bevestiging zodra die de terugbetaling heeft verwerkt.' : 'Terugbetaling verwerkt. De klant krijgt hiervan een bevestiging per e-mail.'); } });
   if (isLoading || !data) return <PageLoader />;
   const o = data.order;
   const pay = data.payments.at(-1);
@@ -208,19 +209,19 @@ export function OrderDetail({ isAdmin }: { isAdmin: boolean }) {
           </section>
           <section className="card p-5">
             <h2 className="font-bold mb-2">E-mails</h2>
-            {data.emails.length === 0 ? <p className="text-sm text-grijs">Geen e-mails.</p> : <ul className="space-y-1 text-sm">{data.emails.map((m: any) => <li key={m.id} className="flex justify-between gap-2"><span className="truncate">{m.subject}</span><span className="text-xs text-grijs whitespace-nowrap">{m.status}</span></li>)}</ul>}
+            <EmailHistory emails={data.emails} isAdmin={isAdmin} />
           </section>
           {data.tickets.length > 0 && <section className="card p-5"><h2 className="font-bold mb-2">Klantvragen</h2>{data.tickets.map((t: any) => <Link key={t.id} to={`/beheer/klantenservice/${t.id}`} className="block text-sm hover:underline">#{t.number} {t.subject} ({t.status})</Link>)}</section>}
         </div>
       </div>
 
       <Modal open={cancel.open} onClose={() => setCancel({ open: false, reason: '' })} title="Bestelling annuleren">
-        <p className="text-sm mb-3">{o.payment_status === 'paid' ? `Het betaalde bedrag (${euro(refundable)}) wordt automatisch teruggestort. ` : ''}Voorraad, kortingscode en ingewisselde punten worden teruggezet. De klant krijgt een e-mail.</p>
+        <p className="text-sm mb-3">{o.payment_status === 'paid' ? `Het betaalde bedrag (${euro(refundable)}) wordt automatisch teruggestort. ` : ''}Voorraad, kortingscode en ingewisselde punten worden teruggezet. De klant krijgt een annuleringsmail, en een aparte bevestiging zodra de terugbetaling is verwerkt.</p>
         <Field label="Reden (zichtbaar voor klant)" htmlFor="cr"><input id="cr" className="input" value={cancel.reason} onChange={(e) => setCancel({ ...cancel, reason: e.target.value })} placeholder="Bijv. product niet meer op voorraad" /></Field>
         <button className="btn-danger w-full mt-4" disabled={cancel.reason.trim().length < 3 || doCancel.isPending} onClick={() => doCancel.mutate(undefined)}>{doCancel.isPending ? <Spinner /> : 'Bestelling annuleren'}</button>
       </Modal>
       <Modal open={refund.open} onClose={() => setRefund({ open: false, amount: null, reason: '' })} title="Terugbetalen">
-        <p className="text-sm mb-3">Maximaal {euro(refundable)}. Bij een volledige terugbetaling worden de verdiende spaarpunten ingetrokken, bij een gedeeltelijke naar verhouding.</p>
+        <p className="text-sm mb-3">Maximaal {euro(refundable)}. Bij een volledige terugbetaling worden de verdiende spaarpunten ingetrokken, bij een gedeeltelijke naar verhouding. De klant krijgt een e-mail zodra de betaalprovider de terugbetaling heeft verwerkt.</p>
         <div className="space-y-3">
           <Field label="Bedrag" htmlFor="ra"><MoneyInput id="ra" value={refund.amount} onChange={(c) => setRefund({ ...refund, amount: c })} /></Field>
           <Field label="Reden" htmlFor="rr"><input id="rr" className="input" value={refund.reason} onChange={(e) => setRefund({ ...refund, reason: e.target.value })} placeholder="Bijv. product beschadigd geleverd" /></Field>

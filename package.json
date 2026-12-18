@@ -13,6 +13,7 @@
     "test:supabase": "tsx --test --test-concurrency=1 tests/supabase.e2e.test.mts",
     "typecheck:functions": "tsc -p supabase/functions/tsconfig.json",
     "harness": "tsx tests/harness/gateway.mts",
-    "harness:dev": "tsx tests/harness/dev.mts"
+    "harness:dev": "tsx tests/harness/dev.mts",
+    "test:smtp": "tsx --test tests/smtp.test.mts"
   }
 }

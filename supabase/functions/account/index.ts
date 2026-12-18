@@ -10,6 +10,7 @@
 //   POST   /account/addresses/:id/default
 //   GET    /account/export                   → all personal data as JSON (AVG/GDPR art. 15 + 20)
 //   DELETE /account                          { password }   (AVG/GDPR art. 17; orders are kept anonymised for the tax retention period)
+//   POST   /account/welcome-mail                 sends the (already queued) welcome e-mail right after verification
 //   POST   /account/unsubscribe              { token }      marketing opt-out from the link in an e-mail (no login)
 //   POST   /account/unsubscribe/one-click?token=…           RFC 8058 one-click unsubscribe (mail clients)
 import { z } from 'zod';
@@ -22,6 +23,7 @@ import { getCart, issuedToken } from '../_shared/cart.ts';
 import { GeocoderUnavailable, lookupAddress } from '../_shared/delivery.ts';
 import { cancelRedemption } from '../_shared/loyalty.ts';
 import { env } from '../_shared/env.ts';
+import { sendSoon } from '../_shared/email.ts';
 import type { Context } from 'hono';
 
 const app = createApp('account');
@@ -77,6 +79,18 @@ app.post('/password', async (c) => {
   const { error } = await adminAuth().updateUserById(user.id, { password: b.password });
   if (error) throw badRequest(error.message.includes('weak') || error.message.includes('Password') ? 'Kies een sterker wachtwoord.' : 'Je wachtwoord kon niet worden gewijzigd.');
   return c.json({ ok: true });
+});
+
+// The welcome e-mail is queued by the database when the address is verified (once per customer). The scheduled
+// e-mail job sends it within a minute anyway; the verification page calls this so it arrives straight away.
+// Sends nothing new: it only processes this customer's own queued welcome message.
+app.post('/welcome-mail', async (c) => {
+  const user = requireUser(c);
+  await rateLimit(`welcome-mail:${user.id}`, 5, 3600);
+  const m = await one<{ id: string }>(`select m.id from email_logs m join customers cu on cu.id = m.customer_id
+                                        where cu.user_id = $1 and m.template_key = 'welcome' and m.status = 'queued'`, [user.id]);
+  if (m) await sendSoon([m.id]);
+  return c.json({ ok: true, sent: !!m });
 });
 
 app.post('/orders/:number/reorder', async (c) => {

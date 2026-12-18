@@ -6,6 +6,7 @@ import { dateShort, dateTime, euro, relative } from '../lib/format';
 import { useDebounced } from '../lib/store';
 import { Field, Icon, PageLoader, Spinner } from '../components/ui';
 import { PageHead, Stat, StatusBadge, useAction } from './kit';
+import { EmailHistory } from './EmailCenter';
 
 export const SEGMENTS: Record<string, { l: string; c: string }> = {
   nieuw: { l: 'Nieuw', c: 'bg-[#e0f2fe] text-[#075985] dark:bg-[#0c2536] dark:text-[#7dd3fc]' },
@@ -82,7 +83,6 @@ export function Customers() {
 }
 
 const PT_LABEL: Record<string, string> = { earn: 'Verdiend', redeem: 'Ingewisseld', redeem_reversal: 'Inwisseling teruggedraaid', earn_reversal: 'Verdiende punten teruggedraaid', adjustment: 'Handmatige correctie' };
-const EMAIL_STATUS: Record<string, string> = { queued: 'In wachtrij', sending: 'Wordt verstuurd', sent: 'Verstuurd', failed: 'Mislukt', skipped: 'Overgeslagen', logged: 'Gelogd (geen provider)' };
 
 export function CustomerDetail({ isAdmin }: { isAdmin: boolean }) {
   const { id } = useParams();
@@ -135,11 +135,7 @@ export function CustomerDetail({ isAdmin }: { isAdmin: boolean }) {
           {tab === 'activity' && (data.events.length ? (
             <ul className="space-y-3 text-sm">{data.events.map((e: any) => <li key={e.id} className="flex gap-3"><span className="text-grijs whitespace-nowrap w-36 shrink-0">{dateTime(e.created_at)}</span><span>{e.summary}</span></li>)}</ul>
           ) : <p className="text-grijs text-sm">Geen activiteit.</p>)}
-          {tab === 'emails' && (data.emails.length ? (
-            <table className="w-full text-sm"><tbody className="divide-y divide-lijn">
-              {data.emails.map((m: any) => <tr key={m.id}><td className="py-2 text-grijs whitespace-nowrap pr-3">{dateTime(m.created_at)}</td><td>{m.subject}</td><td className="text-right text-xs">{EMAIL_STATUS[m.status] ?? m.status}</td></tr>)}
-            </tbody></table>
-          ) : <p className="text-grijs text-sm">Nog geen e-mails.</p>)}
+          {tab === 'emails' && <EmailHistory emails={data.emails} isAdmin={isAdmin} />}
         </div>
         <div className="space-y-4">
           <section className="card p-5 text-sm space-y-2">

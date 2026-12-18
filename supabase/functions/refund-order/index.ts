@@ -6,10 +6,8 @@ import { z } from 'zod';
 import { one } from '../_shared/db.ts';
 import { conflict } from '../_shared/errors.ts';
 import { audit, body, createApp, requireAdmin, serve } from '../_shared/http.ts';
-import { orderEmailVars, refundOrder } from '../_shared/orders.ts';
+import { refundOrder } from '../_shared/orders.ts';
 import { orderIdFrom } from '../_shared/ids.ts';
-import { queueEmail, sendSoon } from '../_shared/email.ts';
-import { euro } from '../_shared/format.ts';
 
 const app = createApp('refund-order');
 
@@ -25,13 +23,8 @@ app.post('/:order', async (c) => {
   }
   const r = await refundOrder(id, b.amountCents, b.reason, u.id, b.restock);
   await audit(u.id, 'order.refund', 'order', id, { amountCents: b.amountCents, reason: b.reason, pointsReversed: r.pointsReversed, restocked: r.restocked, idempotencyKey: key || null });
-  // Customer e-mail (order_status template) — one per refund step, keyed on the running refunded total.
-  const { order, vars, raw } = await orderEmailVars(id);
-  const pay = await one<any>(`select refunded_cents from payments where order_id = $1 and status = 'paid' order by created_at desc limit 1`, [id]);
-  const m = await queueEmail({ templateKey: 'order_status', to: order.contact_email, customerId: order.customer_id, orderId: id,
-    vars: { ...vars, status: 'Terugbetaling', extra: `We hebben ${euro(b.amountCents)} teruggestort. Het bedrag staat meestal binnen 1–3 werkdagen op je rekening.` },
-    rawVars: raw, dedupeKey: `refund:${id}:${pay?.refunded_cents ?? b.amountCents}` });
-  sendSoon([m?.id]);
+  // The customer e-mail ("Je terugbetaling is verwerkt") is not sent here: refundOrder sends it only once the payment
+  // provider confirms the refund (test payments at once; Mollie through the payment webhook).
   return c.json(r);
 });
 

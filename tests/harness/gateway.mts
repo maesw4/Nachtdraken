@@ -13,6 +13,7 @@
 //
 // Differences from real Supabase are listed in TESTING_REPORT.md.
 import http from 'node:http';
+import net from 'node:net';
 import crypto from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import path from 'node:path';
@@ -26,6 +27,17 @@ const JWT_SECRET = 'harness-jwt-secret-not-for-production';
 const STORAGE_DIR = path.join(root, '.data/harness-storage');
 export const AUTOCONFIRM = process.env.HARNESS_AUTOCONFIRM === '1';
 const EMAIL_LIMIT = Number(process.env.HARNESS_EMAIL_LIMIT ?? 0);
+// E-mail goes through the real code path: Auth → Send Email Hook (auth-email function) → "Resend" → here.
+// The imitation Resend API lives at /__resend (nothing leaves this machine). HARNESS_RESEND=0 switches it off
+// (then there is no RESEND_API_KEY and messages are only logged, as in a project without Resend).
+// HARNESS_MAIL=smtp: an imitation SMTP mailbox (like Gmail with an app password) instead of the imitation Resend.
+export const MAIL_MODE: 'resend' | 'smtp' | 'log' = process.env.HARNESS_RESEND === '0' ? 'log' : process.env.HARNESS_MAIL === 'smtp' ? 'smtp' : 'resend';
+export const FAKE_RESEND = MAIL_MODE === 'resend';
+export const SMTP_PORT = Number(process.env.HARNESS_SMTP_PORT ?? PORT + 11);
+export const SMTP_USER = 'nachtdraken.test@gmail.example', SMTP_PASS = 'harness-app-password';
+export const RESEND_KEY = 're_harness_fake_not_a_real_key';
+export const HOOK_SECRET = 'v1,whsec_' + Buffer.from('harness-send-email-hook-secret-0').toString('base64');
+export const RESEND_WEBHOOK_SECRET = 'whsec_' + Buffer.from('harness-resend-webhook-secret-00').toString('base64');
 
 // ───────── JWT (HS256) ─────────
 const b64u = (b: Buffer | string) => Buffer.from(b).toString('base64url');
@@ -54,7 +66,10 @@ const fnEnv: Record<string, string> = {
   SUPABASE_URL: BASE, SUPABASE_DB_URL: DB_URL, SUPABASE_ANON_KEY: ANON_KEY, SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY,
   SITE_URL: process.env.HARNESS_SITE_URL ?? 'http://localhost:5173', ALLOWED_ORIGINS: process.env.HARNESS_ORIGINS ?? 'http://localhost:4173,http://localhost:5175,http://localhost:5176',
   ALLOW_TEST_PAYMENTS: 'true', CRON_SECRET: 'harness-cron-secret', EMAIL_FROM: 'Nachtdraken <test@example.invalid>',
-  // MOLLIE_API_KEY and RESEND_API_KEY are deliberately empty: payments use the test provider, e-mail is logged.
+  // MOLLIE_API_KEY is deliberately empty: payments use the test provider.
+  ...(FAKE_RESEND ? { RESEND_API_KEY: RESEND_KEY, RESEND_API_URL: `${BASE}/__resend`, SEND_EMAIL_HOOK_SECRET: HOOK_SECRET, RESEND_WEBHOOK_SECRET } : {}),
+  ...(MAIL_MODE === 'smtp' ? { SMTP_HOST: '127.0.0.1', SMTP_PORT: String(SMTP_PORT), SMTP_SECURE: 'false', SMTP_USER, SMTP_PASSWORD: SMTP_PASS,
+    SEND_EMAIL_HOOK_SECRET: HOOK_SECRET, EMAIL_FROM: '', EMAIL_REPLY_TO: 'info@outlook.example' } : {}),
 };
 (globalThis as any).Deno = { env: { get: (k: string) => fnEnv[k] ?? process.env[`FN_${k}`] }, __harness: true };
 
@@ -113,13 +128,30 @@ async function session(u: any) {
   return { access_token: access, token_type: 'bearer', expires_in: 3600, expires_at: now() + 3600, refresh_token: refresh, user: userJson(u) };
 }
 const getUser = async (id: string) => (await pool.query(`select * from auth.users where id = $1 and deleted_at is null`, [id])).rows[0];
-function issueOtp(u: any, type: string, redirect: string) {
+/** Signs a body like Standard Webhooks / Svix do ("v1,<base64 hmac>"). Also used by tests for Resend events. */
+export function signWebhook(secret: string, id: string, ts: number, body: string) {
+  const key = Buffer.from(secret.replace(/^v1,/, '').replace(/^whsec_/, ''), 'base64');
+  return 'v1,' + crypto.createHmac('sha256', key).update(`${id}.${ts}.${body}`).digest('base64');
+}
+/** Like GoTrue: create the one-time token, then let the Send Email Hook deliver it. False = the mail could not be sent. */
+async function issueOtp(u: any, type: string, redirect: string): Promise<boolean> {
   const tokenHash = crypto.randomBytes(20).toString('hex');
   otpTokens.set(tokenHash, { userId: u.id, type });
   const page = type === 'recovery' ? '/wachtwoord-herstellen' : '/account/verifieren';
   const base = redirect ? new URL(redirect).origin : fnEnv.SITE_URL;
+  if (MAIL_MODE !== 'log') {
+    const payload = JSON.stringify({ user: userJson(u), email_data: { token: String(crypto.randomInt(100000, 999999)), token_hash: tokenHash, redirect_to: redirect || fnEnv.SITE_URL,
+      email_action_type: type, site_url: BASE, token_new: '', token_hash_new: '' } });
+    const id = `msg_${crypto.randomBytes(8).toString('hex')}`, ts = now();
+    const app = await loadFn('auth-email');
+    const r: Response = await app.fetch(new Request('http://edge/auth-email', { method: 'POST', body: payload,
+      headers: { 'content-type': 'application/json', 'webhook-id': id, 'webhook-timestamp': String(ts), 'webhook-signature': signWebhook(HOOK_SECRET, id, ts, payload) } }));
+    if (r.status !== 200) { console.warn('[gateway] send email hook failed:', r.status, await r.text()); return false; }
+  }
   mailbox.push({ to: u.email, type, tokenHash, link: `${base}${page}?token_hash=${tokenHash}&type=${type}`, at: Date.now() });
+  return true;
 }
+const mailFailed = (res: http.ServerResponse) => authErr(res, 500, 'unexpected_failure', 'Error sending confirmation email');
 const authErr = (res: http.ServerResponse, status: number, code: string, msg: string) => send(res, status, { code: status, error_code: code, msg, message: msg });
 
 async function auth(req: http.IncomingMessage, res: http.ServerResponse, u: URL, body: any) {
@@ -142,7 +174,7 @@ async function auth(req: http.IncomingMessage, res: http.ServerResponse, u: URL,
                                    values ($1,$2,$3,'{"provider":"email"}',$4) returning *`,
       [email, hashPw(body.password), JSON.stringify(body.data ?? {}), AUTOCONFIRM ? new Date() : null])).rows[0];
     if (AUTOCONFIRM) return send(res, 200, await session(row));
-    issueOtp(row, 'signup', u.searchParams.get('redirect_to') ?? '');
+    if (!(await issueOtp(row, 'signup', u.searchParams.get('redirect_to') ?? ''))) return mailFailed(res);
     return send(res, 200, userJson(row));
   }
   if (m === 'POST' && p === '/token') {
@@ -179,12 +211,12 @@ async function auth(req: http.IncomingMessage, res: http.ServerResponse, u: URL,
   if (m === 'POST' && p === '/logout') return send(res, 204, undefined);
   if (m === 'POST' && p === '/recover') {
     const row = (await pool.query(`select * from auth.users where lower(email) = lower($1)`, [String(body.email ?? '')])).rows[0];
-    if (row) issueOtp(row, 'recovery', u.searchParams.get('redirect_to') ?? '');
+    if (row && !(await issueOtp(row, 'recovery', u.searchParams.get('redirect_to') ?? ''))) return mailFailed(res);
     return send(res, 200, {});
   }
   if (m === 'POST' && p === '/resend') {
     const row = (await pool.query(`select * from auth.users where lower(email) = lower($1)`, [String(body.email ?? '')])).rows[0];
-    if (row && !row.email_confirmed_at) issueOtp(row, 'signup', '');
+    if (row && !row.email_confirmed_at && !(await issueOtp(row, 'signup', ''))) return mailFailed(res);
     return send(res, 200, {});
   }
   if (m === 'POST' && p === '/verify') {
@@ -355,6 +387,80 @@ async function functions(req: http.IncomingMessage, res: http.ServerResponse, u:
   res.end(Buffer.from(await r.arrayBuffer()));
 }
 
+// ───────── Imitation of the Resend API (POST /__resend/emails) ─────────
+// Recipients steer the outcome, so failure handling can be tested: "ongeldig…@" → 422 (permanent),
+// "tijdelijk…@" → 503 on the first attempt, then accepted. POST /__harness/resend-down {down:true} → every call 503.
+export const outbox: any[] = [];
+const resendIdem = new Map<string, string>();
+const tempFailures = new Map<string, number>();
+let resendDown = false;
+function fakeResend(req: http.IncomingMessage, res: http.ServerResponse, body: any) {
+  if (bearer(req) !== RESEND_KEY) return send(res, 401, { statusCode: 401, name: 'validation_error', message: 'API key is invalid' });
+  if (!req.headers['user-agent']) return send(res, 403, { statusCode: 403, name: 'validation_error', message: 'Missing User-Agent header' });
+  if (resendDown) return send(res, 503, { statusCode: 503, name: 'service_unavailable', message: 'We are temporarily unavailable.' });
+  const key = String(req.headers['idempotency-key'] ?? '');
+  if (key && resendIdem.has(key)) return send(res, 200, { id: resendIdem.get(key) });
+  const to = String(body.to?.[0] ?? '');
+  if (to.startsWith('ongeldig')) return send(res, 422, { statusCode: 422, name: 'invalid_parameter', message: 'Invalid `to` field.' });
+  if (to.startsWith('tijdelijk')) {
+    const n = (tempFailures.get(to) ?? 0) + 1;
+    tempFailures.set(to, n);
+    if (n === 1) return send(res, 503, { statusCode: 503, name: 'service_unavailable', message: 'We are temporarily unavailable.' });
+  }
+  const id = crypto.randomUUID();
+  if (key) resendIdem.set(key, id);
+  outbox.push({ id, from: body.from, to, subject: body.subject, html: body.html, text: body.text, headers: body.headers, idempotencyKey: key, at: Date.now() });
+  send(res, 200, { id });
+}
+
+// ───────── Imitation SMTP mailbox (HARNESS_MAIL=smtp) ─────────
+// Same steering as the imitation Resend: "ongeldig…" → 550 (permanent), "tijdelijk…" → 421 once, resend-down → 421.
+// Accepted messages are decoded into the same outbox (GET /__harness/resend).
+function decodeMime(data: string) {
+  const hdr = (n: string) => data.match(new RegExp(`^${n}: (.*)$`, 'mi'))?.[1] ?? '';
+  const word = (v: string) => v.replace(/=\?UTF-8\?B\?([^?]+)\?=/g, (_, b) => Buffer.from(b, 'base64').toString('utf8'));
+  const part = (type: string) => {
+    const p = data.split(/--nd-[^\r\n]+\r\n/).find((x) => x.includes(`Content-Type: ${type}`));
+    return p ? Buffer.from(p.split('\r\n\r\n')[1]!.replace(/--nd-.*$/s, '').replace(/\s/g, ''), 'base64').toString('utf8') : '';
+  };
+  return { from: word(hdr('From')), replyTo: hdr('Reply-To'), subject: word(hdr('Subject')), messageId: hdr('Message-ID'),
+    listUnsubscribe: hdr('List-Unsubscribe'), html: part('text/html'), text: part('text/plain') };
+}
+if (MAIL_MODE === 'smtp') {
+  net.createServer((s) => {
+    s.on('error', () => {});
+    let buf = '', inData = false, authed = false, to = '', data = '';
+    s.write('220 nep-gmail ESMTP\r\n');
+    s.on('data', (d) => {
+      buf += d.toString();
+      let i;
+      while ((i = buf.indexOf('\r\n')) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 2);
+        if (inData) {
+          if (line !== '.') { data += line + '\r\n'; continue; }
+          inData = false;
+          outbox.push({ id: '', to, ...decodeMime(data), at: Date.now() });
+          outbox.at(-1).id = outbox.at(-1).messageId;
+          s.write('250 2.0.0 OK\r\n'); data = '';
+          continue;
+        }
+        if (/^EHLO/.test(line)) s.write('250-nep-gmail\r\n250 AUTH PLAIN\r\n');
+        else if (/^AUTH PLAIN /.test(line)) {
+          authed = Buffer.from(line.slice(11), 'base64').toString() === `\u0000${SMTP_USER}\u0000${SMTP_PASS}`;
+          s.write(authed ? '235 2.7.0 Accepted\r\n' : '535 5.7.8 Username and Password not accepted.\r\n');
+        } else if (/^MAIL FROM:/.test(line)) s.write(authed ? '250 OK\r\n' : '530 5.7.0 Authentication Required\r\n');
+        else if (/^RCPT TO:/.test(line)) {
+          to = line.slice(9, -1);
+          let n = 0;
+          if (to.startsWith('tijdelijk')) { n = (tempFailures.get(to) ?? 0) + 1; tempFailures.set(to, n); }
+          s.write(resendDown || n === 1 ? '421 4.7.0 Try again later\r\n' : to.startsWith('ongeldig') ? '550 5.1.1 The email account that you tried to reach does not exist.\r\n' : '250 2.1.5 OK\r\n');
+        } else if (line === 'DATA') { inData = true; s.write('354 Go ahead\r\n'); }
+        else if (line === 'QUIT') { s.write('221 bye\r\n'); s.end(); }
+      }
+    });
+  }).listen(SMTP_PORT, '127.0.0.1').unref();
+}
+
 // ───────── Server ─────────
 export function startGateway(port = PORT): Promise<http.Server> {
   mkdirSync(STORAGE_DIR, { recursive: true });
@@ -368,6 +474,9 @@ export function startGateway(port = PORT): Promise<http.Server> {
       if (u.pathname.startsWith('/storage/v1/')) return await storage(req, res, u, raw);
       if (u.pathname.startsWith('/functions/v1/')) return await functions(req, res, u, raw);
       if (u.pathname === '/__harness/mail') return send(res, 200, mailbox);
+      if (u.pathname === '/__resend/emails' && req.method === 'POST' && FAKE_RESEND) return fakeResend(req, res, json(raw));
+      if (u.pathname === '/__harness/resend') return send(res, 200, outbox);
+      if (u.pathname === '/__harness/resend-down' && req.method === 'POST') { resendDown = !!json(raw).down; return send(res, 200, { down: resendDown }); }
       if (u.pathname === '/__harness/keys') return send(res, 200, { anon: ANON_KEY });
       send(res, 404, { message: 'not found' });
     } catch (e: any) {

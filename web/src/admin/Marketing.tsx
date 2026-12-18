@@ -6,6 +6,7 @@ import { dateTime, euro } from '../lib/format';
 import { Field, Icon, Modal, PageLoader, Spinner } from '../components/ui';
 import { CrudEditor, ORDER_STATUS, PageHead, Toggle, useAction } from './kit';
 import { SEGMENTS } from './Customers';
+import { EmailDetail, EmailLog, EmailOverview } from './EmailCenter';
 
 export function useAdminSettings() {
   return useQuery({ queryKey: ['admin', 'settings'], queryFn: () => api.get<{ settings: any; defaults: any }>('/admin/settings') });
@@ -102,44 +103,58 @@ export function Loyalty({ isAdmin }: { isAdmin: boolean }) {
   );
 }
 
-const MSG_STATUS: Record<string, { l: string; c: string }> = {
-  queued: { l: 'In wachtrij', c: 'bg-gloed-soft' }, sending: { l: 'Bezig', c: 'bg-gloed-soft' }, sent: { l: 'Verstuurd', c: 'bg-groen-soft text-groen' },
-  failed: { l: 'Mislukt', c: 'bg-rood-soft text-rood' }, skipped: { l: 'Overgeslagen', c: 'bg-tegel' }, logged: { l: 'Gelogd', c: 'bg-tegel' },
-};
-
 export function Emails({ isAdmin }: { isAdmin: boolean }) {
-  const [tab, setTab] = useState<'templates' | 'log' | 'campaign' | 'auto'>('templates');
+  const [tab, setTab] = useState<'overview' | 'log' | 'templates' | 'campaign' | 'auto'>('overview');
+  const [logStatus, setLogStatus] = useState('');
+  const [open, setOpen] = useState<string | null>(null);
   const tpl = useQuery({ queryKey: ['admin', 'email-templates'], queryFn: () => api.get<{ templates: any[]; provider: string }>('/admin/email/templates') });
   const [edit, setEdit] = useState<any | null>(null);
-  const provider = tpl.data?.provider;
+  const groups: [string, (t: any) => boolean][] = [
+    ['Account', (t) => t.key.startsWith('auth_') || t.key === 'welcome'],
+    ['Bestellingen', (t) => /^(order_|payment_|delivery_|refund_)/.test(t.key)],
+    ['Spaarpunten & service', (t) => !t.is_marketing && /^(points_|reward_|support_)/.test(t.key)],
+    ['Marketing (alleen met toestemming)', (t) => t.is_marketing],
+  ];
   return (
     <div>
-      <PageHead title="E-mails" sub="Automatische e-mails, sjablonen en verzendlog" />
-      {provider === 'log' && <div className="mb-4 rounded-2xl bg-gloed-soft p-4 text-sm"><b>Geen e-mailprovider gekoppeld.</b> E-mails worden opgeslagen in het verzendlog maar niet echt verstuurd. Stel <code>RESEND_API_KEY</code> en <code>EMAIL_FROM</code> als Edge Function-secret (zie SUPABASE_SETUP.md, stap 8).</div>}
+      <PageHead title="E-mailbeheer" sub="Alle e-mails aan klanten: bezorging, problemen, sjablonen en campagnes" />
       <div className="flex gap-2 mb-4 overflow-x-auto no-scrollbar">
-        {([['templates', 'Sjablonen'], ['auto', 'Automatisering'], ['log', 'Verzendlog'], ['campaign', 'Campagne versturen']] as const).map(([k, l]) => <button key={k} className={`chip ${tab === k ? 'chip-active' : ''}`} onClick={() => setTab(k)}>{l}</button>)}
+        {([['overview', 'Overzicht'], ['log', 'Verzendlog'], ['templates', 'Sjablonen'], ['auto', 'Automatisering'], ['campaign', 'Campagne versturen']] as const).map(([k, l]) => <button key={k} className={`chip ${tab === k ? 'chip-active' : ''}`} onClick={() => setTab(k)}>{l}</button>)}
       </div>
+      {tab === 'overview' && <EmailOverview onOpen={setOpen} onFilter={(st) => { setLogStatus(st); setTab('log'); }} />}
+      {tab === 'log' && <EmailLog key={logStatus} initialStatus={logStatus} onOpen={setOpen} />}
       {tab === 'templates' && (tpl.isLoading ? <PageLoader /> : (
-        <div className="grid gap-3 md:grid-cols-2">
-          {tpl.data?.templates.map((t) => (
-            <div key={t.key} className="card p-4 flex items-start gap-3">
-              <div className="flex-1 min-w-0">
-                <p className="font-bold">{t.name} {t.is_marketing && <span className="badge bg-vuur-soft text-vuur">marketing</span>}</p>
-                <p className="text-sm text-grijs line-clamp-2">{t.description}</p>
-                <p className="text-xs text-grijs mt-1 truncate">Onderwerp: {t.subject}</p>
-              </div>
-              <div className="flex flex-col items-end gap-2">
-                <span className={`badge ${t.enabled ? 'bg-groen-soft text-groen' : 'bg-tegel text-grijs'}`}>{t.enabled ? 'Aan' : 'Uit'}</span>
-                <button className="btn-ghost btn-sm h-8" onClick={() => setEdit(t)}>{isAdmin ? 'Bewerken' : 'Bekijken'}</button>
-              </div>
-            </div>
-          ))}
+        <div className="space-y-5">
+          {groups.map(([title, match]) => {
+            const list = (tpl.data?.templates ?? []).filter(match);
+            if (!list.length) return null;
+            return (
+              <section key={title}>
+                <h2 className="font-bold mb-2">{title}</h2>
+                <div className="grid gap-3 md:grid-cols-2">
+                  {list.map((t) => (
+                    <div key={t.key} className="card p-4 flex items-start gap-3">
+                      <div className="flex-1 min-w-0">
+                        <p className="font-bold">{t.name}</p>
+                        <p className="text-sm text-grijs line-clamp-2">{t.description}</p>
+                        <p className="text-xs text-grijs mt-1 truncate">Onderwerp: {t.subject}</p>
+                      </div>
+                      <div className="flex flex-col items-end gap-2">
+                        <span className={`badge ${t.enabled ? 'bg-groen-soft text-groen' : 'bg-tegel text-grijs'}`}>{t.enabled ? 'Aan' : 'Uit'}</span>
+                        <button className="btn-ghost btn-sm h-8" onClick={() => setEdit(t)}>{isAdmin ? 'Bewerken' : 'Bekijken'}</button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            );
+          })}
         </div>
       ))}
       {tab === 'auto' && <Automations isAdmin={isAdmin} />}
-      {tab === 'log' && <EmailLog isAdmin={isAdmin} />}
       {tab === 'campaign' && <Campaign isAdmin={isAdmin} />}
       {edit && <TemplateEditor t={edit} isAdmin={isAdmin} onClose={() => setEdit(null)} />}
+      <EmailDetail id={open} onClose={() => setOpen(null)} isAdmin={isAdmin} />
     </div>
   );
 }
@@ -207,47 +222,6 @@ function TemplateEditor({ t, isAdmin, onClose }: { t: any; isAdmin: boolean; onC
         )}
       </form>
     </Modal>
-  );
-}
-
-function EmailLog({ isAdmin }: { isAdmin: boolean }) {
-  const [status, setStatus] = useState('');
-  const [term, setTerm] = useState('');
-  const [open, setOpen] = useState<string | null>(null);
-  const { data, isLoading } = useQuery({ queryKey: ['admin', 'email-messages', status, term], queryFn: () => api.get<any>(`/admin/email/messages${qs({ status, q: term })}`), refetchInterval: 10_000 });
-  const msg = useQuery({ queryKey: ['admin', 'email-message', open], queryFn: () => api.get<any>(`/admin/email/messages/${open}`), enabled: !!open });
-  const retry = useAction((id: string) => api.post(`/admin/email/messages/${id}/retry`, {}), { ok: 'Opnieuw in de wachtrij gezet', invalidate: [['admin', 'email-messages']] });
-  return (
-    <div className="card p-4">
-      <div className="flex flex-wrap gap-2 mb-3">
-        <input className="input input-sm max-w-xs" placeholder="Ontvanger of onderwerp…" value={term} onChange={(e) => setTerm(e.target.value)} />
-        <select className="input input-sm w-auto" value={status} onChange={(e) => setStatus(e.target.value)}><option value="">Alle statussen</option>{Object.entries(MSG_STATUS).map(([k, v]) => <option key={k} value={k}>{v.l}</option>)}</select>
-        <span className="ml-auto self-center text-xs text-grijs">Laatste 30 dagen: {data?.counts.map((c: any) => `${MSG_STATUS[c.status]?.l ?? c.status} ${c.n}`).join(' · ') || '—'}</span>
-      </div>
-      {isLoading ? <PageLoader /> : (
-        <div className="overflow-x-auto -mx-4">
-          <table className="w-full text-sm">
-            <thead><tr className="text-left text-grijs border-b border-lijn"><th className="px-4 py-2">Tijd</th><th className="px-4">Ontvanger</th><th className="px-4">Onderwerp</th><th className="px-4">Bestelling</th><th className="px-4">Status</th><th className="px-4" /></tr></thead>
-            <tbody className="divide-y divide-lijn">
-              {data?.messages.map((m: any) => (
-                <tr key={m.id} className="hover:bg-maan">
-                  <td className="px-4 py-2 whitespace-nowrap text-grijs">{dateTime(m.created_at)}</td>
-                  <td className="px-4">{m.to_email}</td>
-                  <td className="px-4"><button className="text-left hover:underline" onClick={() => setOpen(m.id)}>{m.subject}</button></td>
-                  <td className="px-4">{m.order_number ?? '—'}</td>
-                  <td className="px-4"><span className={`badge ${MSG_STATUS[m.status]?.c}`} title={m.error ?? ''}>{MSG_STATUS[m.status]?.l ?? m.status}</span>{m.error && <span className="block text-xs text-rood max-w-56 truncate">{m.error}</span>}</td>
-                  <td className="px-4 text-right">{isAdmin && m.status === 'failed' && <button className="btn-ghost btn-sm h-8" onClick={() => retry.mutate(m.id)}>Opnieuw</button>}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {data?.messages.length === 0 && <p className="p-6 text-center text-grijs">Nog geen e-mails.</p>}
-        </div>
-      )}
-      <Modal open={!!open} onClose={() => setOpen(null)} title={msg.data?.subject ?? 'E-mail'} wide>
-        {msg.data ? <><p className="text-sm text-grijs mb-2">Aan {msg.data.to_email} · {dateTime(msg.data.created_at)}</p><iframe title="E-mail" sandbox="" srcDoc={msg.data.html} className="w-full h-[520px] rounded-xl border border-lijn bg-[#fff]" /></> : <PageLoader />}
-      </Modal>
-    </div>
   );
 }
 

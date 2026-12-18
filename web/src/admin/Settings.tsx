@@ -34,7 +34,7 @@ export function DeliverySettings({ isAdmin }: { isAdmin: boolean }) {
               <Field label="Lengtegraad" htmlFor="olng"><input id="olng" type="number" step="0.000001" className="input input-sm" value={v.originLng} onChange={(e) => set({ originLng: Number(e.target.value) })} /></Field>
             </div>
             <a className="text-xs underline text-grijs" target="_blank" rel="noreferrer" href={`https://www.openstreetmap.org/?mlat=${v.originLat}&mlon=${v.originLng}#map=14/${v.originLat}/${v.originLng}`}>Bekijk op de kaart</a>
-            <Field label="Gratis bezorging vanaf" htmlFor="fd"><MoneyInput id="fd" value={v.freeDeliveryFromCents} onChange={(c) => set({ freeDeliveryFromCents: c ?? 0 })} /></Field>
+            <Field label="Gratis bezorging vanaf" hint="Laat op € 0 staan als je geen gratis bezorging aanbiedt; dan rekent de winkel altijd bezorgkosten en staat er nergens ‘gratis bezorging’." htmlFor="fd"><MoneyInput id="fd" value={v.freeDeliveryFromCents} onChange={(c) => set({ freeDeliveryFromCents: c ?? 0 })} /></Field>
             <Field label="Melding buiten bezorggebied" htmlFor="oa"><textarea id="oa" className="input" rows={2} value={v.outOfAreaMessage} onChange={(e) => set({ outOfAreaMessage: e.target.value })} /></Field>
           </>}
         </SettingsSection>

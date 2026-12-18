@@ -45,7 +45,7 @@ export default function Admin() {
     { to: '/beheer/klantenservice', l: 'Klantenservice', i: <Icon.Chat size={18} />, n: counts.data?.openTickets },
     { to: '/beheer/promoties', l: 'Promoties', i: <Icon.Gift size={18} /> },
     { to: '/beheer/spaarpunten', l: 'Spaarpunten', i: <Icon.Star size={18} /> },
-    { to: '/beheer/emails', l: 'E-mails', i: <Icon.Mail size={18} /> },
+    { to: '/beheer/emails', l: 'E-mailbeheer', i: <Icon.Mail size={18} /> },
     { to: '/beheer/bezorging', l: 'Bezorging', i: <Icon.Pin size={18} /> },
     { to: '/beheer/homepage', l: 'Homepage', i: <Icon.Sparkle size={18} /> },
     { to: '/beheer/website', l: 'Website-inhoud', i: <Icon.Edit size={18} /> },
