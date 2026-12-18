@@ -158,8 +158,10 @@ import_map = "./functions/import_map.json"
 [functions.auth-email]
 enabled = true
 verify_jwt = false
+import_map = "./functions/import_map.json"
 
 # Resend delivery webhooks (signed by Resend with RESEND_WEBHOOK_SECRET).
 [functions.resend-webhook]
 enabled = true
 verify_jwt = false
+import_map = "./functions/import_map.json"
